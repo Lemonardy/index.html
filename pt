@@ -1,3 +1,84 @@
+import asyncio
+import os
+from datetime import datetime, timedelta
+from typing import Dict
+
+from aiogram import Bot, Dispatcher, types
+from aiogram.filters import CommandStart
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from openai import AsyncOpenAI
+from pydantic import BaseModel
+
+# --- НАСТРОЙКИ ---
+# Для безопасности на GitHub ключи задаются через переменные окружения на хостинге
+# (или вставьте их локально для теста, но не публикуйте в открытый репозиторий!)
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+WEBAPP_URL = os.getenv("WEBAPP_URL", "")
+HF_TOKEN = os.getenv("HF_TOKEN", "")
+ADMIN_CODE = "5tipo_-AdmiN"
+
+
+app = FastAPI()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Клиент AI через Hugging Face (работает без VPN)
+ai_client = AsyncOpenAI(
+    api_key=HF_TOKEN,
+    base_url="https://huggingface.co",
+)
+
+# Хранилище подписок в памяти: {user_id: {"expires_at": datetime, "is_admin": bool}}
+users_db: Dict[int, dict] = {}
+
+
+# --- МОДЕЛИ ЗАПРОСОВ ---
+class StatusRequest(BaseModel):
+    user_id: int
+
+
+class PromoRequest(BaseModel):
+    user_id: int
+    code: str
+
+
+class SubscribeRequest(BaseModel):
+    user_id: int
+
+
+class GenerateRequest(BaseModel):
+    user_id: int
+    text: str
+    style: str  # gentle | adult | rude | meeting
+
+
+# --- ЛОГИКА ПОДПИСОК ---
+def get_user_subscription(user_id: int) -> dict:
+    user = users_db.get(user_id)
+    now = datetime.now()
+    if not user:
+        return {"active": False, "days_left": 0, "is_admin": False}
+
+    if user.get("is_admin"):
+        return {"active": True, "days_left": 9999, "is_admin": True}
+
+    expires_at = user.get("expires_at")
+    if expires_at and expires_at > now:
+        days_left = (expires_at - now).days + 1
+        return {"active": True, "days_left": days_left, "is_admin": False}
+
+    return {"active": False, "days_left": 0, "is_admin": False}
+
+
+# --- ИНТЕРФЕЙС MINI APP (HTML + CSS + JS) ---
+HTML_PAGE = """
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -35,7 +116,6 @@
 </head>
 <body class="p-4 pb-10">
 
-  <!-- Шапка со статусом подписки -->
   <header class="glass rounded-2xl p-4 mb-5 flex items-center justify-between shadow-lg">
     <div>
       <h1 class="text-xl font-bold brand-text">SpeechFlow AI</h1>
@@ -46,7 +126,6 @@
     </div>
   </header>
 
-  <!-- ЭКРАН 1: Пейволл (Подписка или код админа) -->
   <section id="paywallScreen" class="hidden space-y-4">
     <div class="glass rounded-3xl p-6 text-center space-y-4 shadow-xl">
       <div class="w-16 h-16 mx-auto rounded-2xl brand-gradient flex items-center justify-center text-3xl shadow-lg shadow-indigo-500/30">
@@ -67,7 +146,6 @@
       </button>
     </div>
 
-    <!-- Блок ввода промокода / кода админа -->
     <div class="glass rounded-2xl p-4 space-y-3">
       <label class="text-xs font-medium text-purple-300 uppercase tracking-wider">Есть код доступа?</label>
       <div class="flex gap-2">
@@ -81,10 +159,7 @@
     </div>
   </section>
 
-  <!-- ЭКРАН 2: Основной генератор -->
   <section id="appScreen" class="hidden space-y-5">
-
-    <!-- Выбор стиля речи -->
     <div>
       <label class="block text-xs font-semibold uppercase tracking-wider text-cyan-300 mb-2.5">
         Выберите стиль речи
@@ -111,7 +186,7 @@
           <div class="text-[11px] text-cyan-200/70">Уверенный и зрелый</div>
         </button>
 
-        <button type="button" data-style="rude" onclick="selectStyle(this)"
+                <button type="button" data-style="rude" onclick="selectStyle(this)"
           class="style-btn glass rounded-2xl p-3 text-left transition">
           <div class="text-lg mb-0.5">⚡</div>
           <div class="text-sm font-semibold text-white">Грубый</div>
@@ -120,7 +195,6 @@
       </div>
     </div>
 
-    <!-- Поле ввода фразы -->
     <div class="glass rounded-2xl p-4 space-y-3">
       <label class="block text-xs font-semibold uppercase tracking-wider text-purple-300">
         Ваша обычная фраза
@@ -134,12 +208,10 @@
       </button>
     </div>
 
-    <!-- Результаты -->
     <div id="resultsContainer" class="space-y-3 hidden">
       <h3 class="text-xs font-semibold uppercase tracking-wider text-cyan-300">Варианты для вас (нажмите, чтобы скопировать)</h3>
       <div id="variantsList" class="space-y-2.5"></div>
     </div>
-
   </section>
 
   <script>
@@ -271,3 +343,113 @@
   </script>
 </body>
 </html>
+"""
+
+
+# --- API ЭНДПОИНТЫ ---
+@app.get("/")
+async def serve_frontend():
+    return HTMLResponse(content=HTML_PAGE)
+
+
+@app.post("/api/status")
+async def check_status(req: StatusRequest):
+    return get_user_subscription(req.user_id)
+
+
+@app.post("/api/promo")
+async def apply_promo(req: PromoRequest):
+    if req.code.strip() == ADMIN_CODE:
+        users_db[req.user_id] = {"is_admin": True, "expires_at": None}
+        return {"success": True, "message": "Админ-доступ активирован навсегда!"}
+    raise HTTPException(status_code=400, detail="Неверный код доступа")
+
+
+@app.post("/api/subscribe")
+async def mock_subscribe(req: SubscribeRequest):
+    users_db[req.user_id] = {
+        "is_admin": False,
+        "expires_at": datetime.now() + timedelta(days=30),
+    }
+    return get_user_subscription(req.user_id)
+
+
+@app.post("/api/generate")
+async def generate_phrases(req: GenerateRequest):
+    sub = get_user_subscription(req.user_id)
+    if not sub["active"]:
+        raise HTTPException(status_code=403, detail="Требуется активная подписка")
+
+    if not req.text.strip():
+        raise HTTPException(status_code=400, detail="Введите исходную фразу")
+
+    style_prompts = {
+        "gentle": "ласковый, мягкий, тёплый, доброжелательный и располагающий к себе",
+        "adult": "взрослый, уверенный, зрелый, спокойный и с чувством собственного достоинства",
+        "rude": "грубый, жёсткий, дерзкий и бескомпромиссный (без прямых матов, но максимально колко)",
+        "meeting": "официально-деловой для важной конференции и совещания: дипломатичный, статусный, чёткий и вежливый",
+    }
+
+    chosen_style = style_prompts.get(req.style, style_prompts["meeting"])
+
+    system_prompt = (
+        f"Ты — эксперт по коммуникациям и риторике. Перефразируй фразу пользователя, "
+        f"сделав речь красивой и выразительной. Стиль общения: {chosen_style}. "
+        f"Дай ровно 3 разных варианта. Верни только список из 3 вариантов, разделённых символом '|||', "
+        f"без нумерации, кавычек и лишних вступлений."
+    )
+
+    try:
+        response = await ai_client.chat.completions.create(
+            model="Qwen/Qwen2.5-72B-Instruct",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": req.text},
+            ],
+            temperature=0.8,
+        )
+        raw_text = response.choices[0].message.content or ""
+        variants = [v.strip() for v in raw_text.split("|||") if v.strip()]
+        return {"variants": variants[:4]}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка генерации: {str(e)}")
+
+
+# --- TELEGRAM БОТ ---
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
+
+
+@dp.message(CommandStart())
+async def cmd_start(message: types.Message):
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✨ Открыть генератор речи",
+                    web_app=WebAppInfo(url=WEBAPP_URL),
+                )
+            ]
+        ]
+    )
+    await message.answer(
+        "Привет! Нажми кнопку ниже, чтобы открыть приложение и превращать обычные фразы в красивую речь для конференций и переговоров.",
+        reply_markup=kb,
+    )
+
+
+async def main():
+    import uvicorn
+
+    port = int(os.getenv("PORT", 8000))
+    config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info")
+    server = uvicorn.Server(config)
+
+    await asyncio.gather(
+        server.serve(),
+        dp.start_polling(bot),
+    )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
