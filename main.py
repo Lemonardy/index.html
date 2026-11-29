@@ -3,20 +3,27 @@ import os
 from datetime import datetime, timedelta
 from typing import Dict
 
-from aiogram import Bot, Dispatcher, types
+from aiogram import Bot, Dispatcher, F, types
 from aiogram.filters import CommandStart
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LabeledPrice,
+    PreCheckoutQuery,
+    WebAppInfo,
+)
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
-# --- НАСТРОЙКИ (все ключи задаются на Render во вкладке Environment!) ---
+# --- НАСТРОЙКИ (ключи хранятся в Environment на Render!) ---
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "")
 HF_TOKEN = os.getenv("HF_TOKEN", "")
 ADMIN_CODE = "5tipo_-AdmiN"
+STARS_PRICE = 59
 
 app = FastAPI()
 app.add_middleware(
@@ -31,10 +38,14 @@ ai_client = AsyncOpenAI(
     base_url="https://huggingface.co",
 )
 
-
+# Хранилище пользователей: {user_id: {"expires_at": datetime, "is_admin": bool}}
 users_db: Dict[int, dict] = {}
 
+bot = Bot(token=BOT_TOKEN) if BOT_TOKEN else None
+dp = Dispatcher()
 
+
+# --- МОДЕЛИ ДАННЫХ ---
 class StatusRequest(BaseModel):
     user_id: int
 
@@ -44,7 +55,7 @@ class PromoRequest(BaseModel):
     code: str
 
 
-class SubscribeRequest(BaseModel):
+class InvoiceRequest(BaseModel):
     user_id: int
 
 
@@ -54,6 +65,7 @@ class GenerateRequest(BaseModel):
     style: str
 
 
+# --- ЛОГИКА ПОДПИСКИ ---
 def get_user_subscription(user_id: int) -> dict:
     user = users_db.get(user_id)
     now = datetime.now()
@@ -71,6 +83,17 @@ def get_user_subscription(user_id: int) -> dict:
     return {"active": False, "days_left": 0, "is_admin": False}
 
 
+def grant_monthly_subscription(user_id: int):
+    now = datetime.now()
+    current = users_db.get(user_id)
+    if current and current.get("expires_at") and current["expires_at"] > now:
+        new_expiry = current["expires_at"] + timedelta(days=30)
+    else:
+        new_expiry = now + timedelta(days=30)
+    users_db[user_id] = {"is_admin": False, "expires_at": new_expiry}
+
+
+# --- ИНТЕРФЕЙС MINI APP (2 ОТДЕЛЬНЫХ ЭКРАНА + ВЫПАДАЮЩИЙ СПИСОК + STARS) ---
 HTML_PAGE = """
 <!DOCTYPE html>
 <html lang="ru">
@@ -88,7 +111,7 @@ HTML_PAGE = """
       min-height: 100vh;
     }
     .glass {
-      background: rgba(15, 23, 42, 0.65);
+      background: rgba(15, 23, 42, 0.72);
       backdrop-filter: blur(16px);
       border: 1px solid rgba(56, 189, 248, 0.25);
     }
@@ -100,199 +123,367 @@ HTML_PAGE = """
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
     }
-    .style-btn.active {
-      background: linear-gradient(135deg, rgba(6, 182, 212, 0.35), rgba(139, 92, 246, 0.45));
-      border-color: #22d3ee;
-      box-shadow: 0 0 18px rgba(34, 211, 238, 0.3);
+    .hidden-screen {
+      display: none !important;
     }
   </style>
 </head>
 <body class="p-4 pb-10">
 
-  <header class="glass rounded-2xl p-4 mb-5 flex items-center justify-between shadow-lg">
-    <div>
-      <h1 class="text-xl font-bold brand-text">SpeechFlow AI</h1>
-      <p class="text-xs text-cyan-200/70">Мастер красивой речи</p>
+  <!-- Верхняя панель -->
+  <header class="glass rounded-2xl p-3.5 mb-5 flex items-center justify-between shadow-lg">
+    <div class="flex items-center gap-2.5">
+      <button id="navSubBtn" onclick="openPaywallPage()"
+        class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-950/80 border border-purple-400/40 text-purple-200 active:scale-95 transition">
+        💎 Подписка
+      </button>
+      <div>
+        <h1 class="text-base font-bold brand-text leading-tight">SpeechFlow AI</h1>
+        <p class="text-[11px] text-cyan-200/70">Красивая речь</p>
+      </div>
     </div>
     <div id="subBadge" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800/90 border border-cyan-500/30 text-cyan-300">
-      Загрузка...
+      Проверка...
     </div>
   </header>
 
-  <section id="paywallScreen" class="hidden space-y-4">
+  <!-- СТРАНИЦА 1: ОПЛАТА ПОДПИСКИ (59 STARS) И КОД ДОСТУПА -->
+  <main id="paywallScreen" class="space-y-4">
     <div class="glass rounded-3xl p-6 text-center space-y-4 shadow-xl">
       <div class="w-16 h-16 mx-auto rounded-2xl brand-gradient flex items-center justify-center text-3xl shadow-lg shadow-indigo-500/30">
-        💎
+        ⭐
       </div>
-      <h2 class="text-2xl font-bold text-white">Доступ к генератору речи</h2>
+      <h2 class="text-2xl font-bold text-white">Подписка SpeechFlow AI</h2>
       <p class="text-sm text-slate-300 leading-relaxed">
-        Превращайте простые фразы в уверенную, дипломатичную или яркую речь для конференций и переговоров.
+        Получите полный доступ к генератору красивой, деловой и уверенной речи для конференций и важных переговоров.
       </p>
 
-      <div class="p-4 rounded-2xl bg-gradient-to-r from-cyan-950/60 via-blue-950/60 to-purple-950/60 border border-purple-400/30">
-        <div class="text-sm text-cyan-300 font-medium">Подписка на 30 дней</div>
-        <div class="text-3xl font-extrabold text-white mt-1">290 ₽ <span class="text-xs font-normal text-slate-400">/ месяц</span></div>
+      <div class="p-4 rounded-2xl bg-gradient-to-r from-cyan-950/70 via-blue-950/70 to-purple-950/70 border border-purple-400/30">
+        <div class="text-xs uppercase tracking-wider text-cyan-300 font-semibold">Тариф на 30 дней</div>
+        <div class="text-3xl font-extrabold text-white mt-1">59 ⭐ <span class="text-xs font-normal text-slate-300">/ месяц</span></div>
       </div>
 
-      <button onclick="buySubscription()" class="w-full py-3.5 rounded-2xl brand-gradient font-bold text-white shadow-lg shadow-blue-500/30 active:scale-95 transition">
-        Оформить подписку на месяц
+      <button id="payStarsBtn" onclick="payWithStars()"
+        class="w-full py-3.5 rounded-2xl brand-gradient font-bold text-white shadow-lg shadow-blue-500/30 active:scale-95 transition">
+        Оформить за 59 звёзд
+      </button>
+
+      <button id="backToAppBtn" onclick="openAppPage()"
+        class="hidden-screen w-full py-2.5 rounded-xl bg-slate-800/80 border border-cyan-500/30 text-xs font-semibold text-cyan-300">
+        ← Вернуться к генератору речи
       </button>
     </div>
 
+    <!-- Ввод кода админа -->
     <div class="glass rounded-2xl p-4 space-y-3">
-      <label class="text-xs font-medium text-purple-300 uppercase tracking-wider">Есть код доступа?</label>
+      <label class="block text-xs font-semibold text-purple-300 uppercase tracking-wider">Есть код доступа?</label>
       <div class="flex gap-2">
         <input id="promoInput" type="text" placeholder="Введите код..."
           class="flex-1 bg-slate-900/80 border border-indigo-500/30 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400" />
-        <button onclick="activatePromo()" class="px-4 py-2.5 rounded-xl bg-indigo-600/80 hover:bg-indigo-500 text-sm font-semibold text-white transition">
+        <button id="promoBtn" type="button" onclick="activatePromo()"
+          class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-sm font-semibold text-white transition cursor-pointer">
           Войти
         </button>
       </div>
-      <p id="promoMsg" class="text-xs hidden"></p>
+      <p id="promoMsg" class="text-xs text-rose-400 hidden-screen"></p>
     </div>
-  </section>
+  </main>
 
-  <section id="appScreen" class="hidden space-y-5">
-    <div>
-      <label class="block text-xs font-semibold uppercase tracking-wider text-cyan-300 mb-2.5">
-        Выберите стиль речи
+  <!-- СТРАНИЦА 2: ГЕНЕРАТОР РЕЧИ (ТОЛЬКО С ПОДПИСКОЙ ИЛИ КОДОМ) -->
+  <main id="appScreen" class="hidden-screen space-y-5">
+
+    <!-- Выпадающий список выбора речи со стрелкой ^ -->
+    <div class="relative">
+      <label class="block text-xs font-semibold uppercase tracking-wider text-cyan-300 mb-2">
+        Стиль речи
       </label>
-      <div class="grid grid-cols-2 gap-2.5">
-        <button type="button" data-style="meeting" onclick="selectStyle(this)"
-          class="style-btn active glass rounded-2xl p-3 text-left transition">
-          <div class="text-lg mb-0.5">🎙️</div>
-          <div class="text-sm font-semibold text-white">На совещании</div>
-          <div class="text-[11px] text-cyan-200/70">Деловой и статусный</div>
+
+      <button type="button" id="dropdownToggle" onclick="toggleStyleMenu()"
+        class="w-full glass rounded-2xl p-3.5 flex items-center justify-between text-left border border-cyan-400/40 active:scale-[0.99] transition">
+        <div class="flex items-center gap-3">
+          <span id="selectedStyleIcon" class="text-2xl">🎙️</span>
+          <div>
+            <div id="selectedStyleTitle" class="text-sm font-bold text-white">На совещании</div>
+            <div id="selectedStyleDesc" class="text-[11px] text-cyan-200/70">Деловой и статусный</div>
+          </div>
+        </div>
+        <span id="dropdownArrow" class="text-cyan-300 font-bold text-lg transition-transform duration-200">^</span>
+      </button>
+
+      <!-- Раскрывающийся список вариантов -->
+      <div id="styleMenu" class="hidden-screen mt-2 glass rounded-2xl p-2 space-y-1.5 border border-purple-400/40 shadow-2xl">
+        <button type="button" onclick="chooseStyle('meeting', '🎙️', 'На совещании', 'Деловой и статусный')"
+          class="w-full p-2.5 rounded-xl hover:bg-cyan-500/20 flex items-center gap-3 text-left transition">
+          <span class="text-xl">🎙️</span>
+          <div>
+            <div class="text-sm font-semibold text-white">На совещании</div>
+            <div class="text-[11px] text-cyan-200/70">Деловой и статусный</div>
+          </div>
         </button>
 
-        <button type="button" data-style="gentle" onclick="selectStyle(this)"
-          class="style-btn glass rounded-2xl p-3 text-left transition">
-          <div class="text-lg mb-0.5">🌸</div>
-          <div class="text-sm font-semibold text-white">Ласковый</div>
-          <div class="text-[11px] text-cyan-200/70">Мягкий и тёплый</div>
+        <button type="button" onclick="chooseStyle('gentle', '🌸', 'Ласковый', 'Мягкий и тёплый')"
+          class="w-full p-2.5 rounded-xl hover:bg-cyan-500/20 flex items-center gap-3 text-left transition">
+          <span class="text-xl">🌸</span>
+          <div>
+            <div class="text-sm font-semibold text-white">Ласковый</div>
+            <div class="text-[11px] text-cyan-200/70">Мягкий и тёплый</div>
+          </div>
         </button>
 
-        <button type="button" data-style="adult" onclick="selectStyle(this)"
-          class="style-btn glass rounded-2xl p-3 text-left transition">
-          <div class="text-lg mb-0.5">👔</div>
-          <div class="text-sm font-semibold text-white">Взрослый</div>
-          <div class="text-[11px] text-cyan-200/70">Уверенный и зрелый</div>
+        <button type="button" onclick="chooseStyle('adult', '👔', 'Взрослый', 'Уверенный и зрелый')"
+          class="w-full p-2.5 rounded-xl hover:bg-cyan-500/20 flex items-center gap-3 text-left transition">
+          <span class="text-xl">👔</span>
+          <div>
+            <div class="text-sm font-semibold text-white">Взрослый</div>
+            <div class="text-[11px] text-cyan-200/70">Уверенный и зрелый</div>
+          </div>
         </button>
 
-                <button type="button" data-style="rude" onclick="selectStyle(this)"
-          class="style-btn glass rounded-2xl p-3 text-left transition">
-          <div class="text-lg mb-0.5">⚡</div>
-          <div class="text-sm font-semibold text-white">Грубый</div>
-          <div class="text-[11px] text-cyan-200/70">Жёсткий и дерзкий</div>
+        <button type="button" onclick="chooseStyle('rude', '⚡', 'Грубый', 'Жёсткий и дерзкий')"
+          class="w-full p-2.5 rounded-xl hover:bg-cyan-500/20 flex items-center gap-3 text-left transition">
+          <span class="text-xl">⚡</span>
+          <div>
+            <div class="text-sm font-semibold text-white">Грубый</div>
+            <div class="text-[11px] text-cyan-200/70">Жёсткий и дерзкий</div>
+          </div>
         </button>
       </div>
     </div>
 
+    <!-- Поле ввода текста -->
     <div class="glass rounded-2xl p-4 space-y-3">
       <label class="block text-xs font-semibold uppercase tracking-wider text-purple-300">
         Ваша обычная фраза
       </label>
       <textarea id="phraseInput" rows="3" placeholder="Например: Привет, давайте быстрее начнём..."
-        class="w-full bg-slate-900/70 border border-blue-500/30 rounded-xl p-3 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 resize-none"></textarea>
+        class="w-full bg-slate-900/80 border border-blue-500/30 rounded-xl p-3 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 resize-none"></textarea>
 
-      <button id="generateBtn" onclick="generateSpeech()"
-        class="w-full py-3.5 rounded-xl brand-gradient font-bold text-white shadow-lg shadow-purple-600/30 active:scale-95 transition flex items-center justify-center gap-2">
+      <button type="button" id="generateBtn" onclick="generateSpeech()"
+        class="w-full py-3.5 rounded-xl brand-gradient font-bold text-white shadow-lg shadow-purple-600/30 active:scale-95 transition flex items-center justify-center gap-2 cursor-pointer">
         <span>✨ Сделать красиво</span>
       </button>
     </div>
 
-    <div id="resultsContainer" class="space-y-3 hidden">
+    <div id="resultsContainer" class="space-y-3 hidden-screen">
       <h3 class="text-xs font-semibold uppercase tracking-wider text-cyan-300">Варианты для вас (нажмите, чтобы скопировать)</h3>
       <div id="variantsList" class="space-y-2.5"></div>
     </div>
-  </section>
+  </main>
 
   <script>
-    const tg = window.Telegram.WebApp;
-    tg.expand();
+    const tg = window.Telegram ? window.Telegram.WebApp : null;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+    }
 
-    const userId = tg.initDataUnsafe?.user?.id || 123456789;
+    const userId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) ? tg.initDataUnsafe.user.id : 123456789;
     let currentStyle = 'meeting';
+    let hasAccess = false;
+    let isMenuOpen = false;
 
     function pluralDays(n) {
       const mod10 = n % 10;
       const mod100 = n % 100;
-      if (mod10 === 1 && mod100 !== 11) return `${n} день`;
-      if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} дня`;
-      return `${n} дней`;
+      if (mod10 === 1 && mod100 !== 11) return n + ' день';
+      if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return n + ' дня';
+      return n + ' дней';
+    }
+
+    function openPaywallPage() {
+      document.getElementById('appScreen').classList.add('hidden-screen');
+      document.getElementById('paywallScreen').classList.remove('hidden-screen');
+      if (hasAccess) {
+        document.getElementById('backToAppBtn').classList.remove('hidden-screen');
+      } else {
+        document.getElementById('backToAppBtn').classList.add('hidden-screen');
+      }
+    }
+
+    function openAppPage() {
+      if (!hasAccess) {
+        openPaywallPage();
+        return;
+      }
+      document.getElementById('paywallScreen').classList.add('hidden-screen');
+      document.getElementById('appScreen').classList.remove('hidden-screen');
+    }
+
+    function toggleStyleMenu() {
+      isMenuOpen = !isMenuOpen;
+      const menu = document.getElementById('styleMenu');
+      const arrow = document.getElementById('dropdownArrow');
+      if (isMenuOpen) {
+        menu.classList.remove('hidden-screen');
+        arrow.style.transform = 'rotate(180deg)';
+      } else {
+        menu.classList.add('hidden-screen');
+        arrow.style.transform = 'rotate(0deg)';
+      }
+    }
+
+    function chooseStyle(styleKey, icon, title, desc) {
+      currentStyle = styleKey;
+      document.getElementById('selectedStyleIcon').textContent = icon;
+      document.getElementById('selectedStyleTitle').textContent = title;
+      document.getElementById('selectedStyleDesc').textContent = desc;
+      isMenuOpen = false;
+      document.getElementById('styleMenu').classList.add('hidden-screen');
+      document.getElementById('dropdownArrow').style.transform = 'rotate(0deg)';
     }
 
     async function loadStatus() {
-      const res = await fetch('/api/status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: userId })
-      });
-      const data = await res.json();
-      updateUI(data);
+      try {
+        const res = await fetch('/api/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: userId })
+        });
+        const status = await res.json();
+        updateUI(status);
+      } catch (e) {
+        document.getElementById('subBadge').textContent = 'Ошибка сети';
+      }
     }
 
     function updateUI(status) {
       const badge = document.getElementById('subBadge');
-      const paywall = document.getElementById('paywallScreen');
-      const app = document.getElementById('appScreen');
+      hasAccess = Boolean(status.active);
 
-      if (status.active) {
-        paywall.classList.add('hidden');
-        app.classList.remove('hidden');
+      if (hasAccess) {
         if (status.is_admin) {
           badge.innerHTML = '👑 Админ • Безлимит';
           badge.className = 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-900/70 border border-purple-400/50 text-purple-200';
         } else {
-          badge.innerHTML = `⏳ Осталось: ${pluralDays(status.days_left)}`;
+          badge.innerHTML = '⏳ Осталось: ' + pluralDays(status.days_left);
           badge.className = 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-950/80 border border-cyan-400/40 text-cyan-300';
         }
+        openAppPage();
       } else {
-        app.classList.add('hidden');
-        paywall.classList.remove('hidden');
-        badge.innerHTML = '🔒 Подписка истекла';
+        badge.innerHTML = '🔒 Нет подписки';
         badge.className = 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 border border-rose-500/40 text-rose-300';
+        openPaywallPage();
       }
-    }
-
-    function selectStyle(btn) {
-      document.querySelectorAll('.style-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      currentStyle = btn.dataset.style;
     }
 
     async function activatePromo() {
-      const code = document.getElementById('promoInput').value;
+      const input = document.getElementById('promoInput');
       const msg = document.getElementById('promoMsg');
-      const res = await fetch('/api/promo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: userId, code })
-      });
+      const btn = document.getElementById('promoBtn');
+      const code = input.value.trim();
 
-      if (res.ok) {
-        msg.classList.add('hidden');
-        loadStatus();
-      } else {
-        const err = await res.json();
-        msg.textContent = err.detail || 'Ошибка кода';
-        msg.className = 'text-xs text-rose-400 block';
+      if (!code) {
+        msg.textContent = 'Введите код доступа';
+        msg.classList.remove('hidden-screen');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = '...';
+
+      try {
+        const res = await fetch('/api/promo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: userId, code: code })
+        });
+        const data = await res.json();
+
+        if (res.ok) {
+          msg.classList.add('hidden-screen');
+          input.value = '';
+          await loadStatus();
+        } else {
+          msg.textContent = data.detail || 'Неверный код';
+          msg.classList.remove('hidden-screen');
+        }
+      } catch (e) {
+        msg.textContent = 'Ошибка соединения с сервером';
+        msg.classList.remove('hidden-screen');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Войти';
       }
     }
 
-    async function buySubscription() {
-      const res = await fetch('/api/subscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: userId })
-      });
-      const data = await res.json();
-      updateUI(data);
+    async function payWithStars() {
+      const btn = document.getElementById('payStarsBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ Создаём счёт на 59 ⭐...';
+
+      try {
+        const res = await fetch('/api/create-invoice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: userId })
+        });
+        const data = await res.json();
+
+        if (!res.ok || !data.invoice_link) {
+          alert(data.detail || 'Не удалось создать счёт. Откройте приложение внутри Telegram.');
+          return;
+        }
+
+        if (tg && tg.openInvoice) {
+          tg.openInvoice(data.invoice_link, async function(paymentStatus) {
+            if (paymentStatus === 'paid') {
+              await loadStatus();
+            }
+          });
+        } else {
+          alert('Оплата звёздами доступна только при открытии внутри Telegram!');
+        }
+      } catch (e) {
+        alert('Ошибка при создании платежа');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Оформить за 59 звёзд';
+      }
+    }
+
+    async function payWithStars() {
+      const btn = document.getElementById('payStarsBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ Создаём счёт на 59 ⭐...';
+
+      try {
+        const res = await fetch('/api/create-invoice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: userId })
+        });
+        const data = await res.json();
+
+        if (!res.ok || !data.invoice_link) {
+          alert(data.detail || 'Не удалось создать счёт. Откройте приложение внутри Telegram.');
+          return;
+        }
+
+        if (tg && tg.openInvoice) {
+          tg.openInvoice(data.invoice_link, async function(paymentStatus) {
+            if (paymentStatus === 'paid') {
+              await loadStatus();
+            }
+          });
+        } else {
+          alert('Оплата звёздами доступна только при открытии внутри Telegram!');
+        }
+      } catch (e) {
+        alert('Ошибка при создании платежа');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Оформить за 59 звёзд';
+      }
     }
 
     async function generateSpeech() {
-      const text = document.getElementById('phraseInput').value;
-      if (!text.trim()) return;
+      if (!hasAccess) {
+        openPaywallPage();
+        return;
+      }
+
+      const text = document.getElementById('phraseInput').value.trim();
+      if (!text) return;
 
       const btn = document.getElementById('generateBtn');
       btn.disabled = true;
@@ -302,30 +493,35 @@ HTML_PAGE = """
         const res = await fetch('/api/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ user_id: userId, text, style: currentStyle })
+          body: JSON.stringify({ user_id: userId, text: text, style: currentStyle })
         });
         const data = await res.json();
 
         if (!res.ok) {
           alert(data.detail || 'Ошибка генерации');
+          if (res.status === 403) await loadStatus();
           return;
         }
 
         const list = document.getElementById('variantsList');
         list.innerHTML = '';
-        data.variants.forEach(variant => {
+        data.variants.forEach(function(variant) {
           const card = document.createElement('div');
           card.className = 'glass rounded-2xl p-4 text-sm text-slate-100 border border-cyan-400/30 hover:border-purple-400 cursor-pointer transition active:scale-[0.98] flex justify-between items-start gap-3';
-          card.innerHTML = `<span>${variant}</span><span class="text-xs text-cyan-300 shrink-0">📋</span>`;
-          card.onclick = () => {
+          card.innerHTML = '<span>' + variant + '</span><span class="text-xs text-cyan-300 shrink-0">📋</span>';
+          card.onclick = function() {
             navigator.clipboard.writeText(variant);
             card.querySelector('span:last-child').textContent = '✅';
-            setTimeout(() => card.querySelector('span:last-child').textContent = '📋', 1500);
+            setTimeout(function() {
+              card.querySelector('span:last-child').textContent = '📋';
+            }, 1500);
           };
           list.appendChild(card);
         });
 
-        document.getElementById('resultsContainer').classList.remove('hidden');
+        document.getElementById('resultsContainer').classList.remove('hidden-screen');
+      } catch (e) {
+        alert('Ошибка соединения с сервером');
       } finally {
         btn.disabled = false;
         btn.innerHTML = '✨ Сделать красиво';
@@ -339,7 +535,8 @@ HTML_PAGE = """
 """
 
 
-@app.get("/")
+# --- API ЭНДПОИНТЫ ---
+@app.api_route("/", methods=["GET", "HEAD"])
 async def serve_frontend():
     return HTMLResponse(content=HTML_PAGE)
 
@@ -353,17 +550,25 @@ async def check_status(req: StatusRequest):
 async def apply_promo(req: PromoRequest):
     if req.code.strip() == ADMIN_CODE:
         users_db[req.user_id] = {"is_admin": True, "expires_at": None}
-        return {"success": True, "message": "Админ-доступ активирован навсегда!"}
+        return {"success": True}
     raise HTTPException(status_code=400, detail="Неверный код доступа")
 
 
-@app.post("/api/subscribe")
-async def mock_subscribe(req: SubscribeRequest):
-    users_db[req.user_id] = {
-        "is_admin": False,
-        "expires_at": datetime.now() + timedelta(days=30),
-    }
-    return get_user_subscription(req.user_id)
+@app.post("/api/create-invoice")
+async def create_stars_invoice(req: InvoiceRequest):
+    if not bot:
+        raise HTTPException(status_code=500, detail="Бот не настроен (нет BOT_TOKEN)")
+    try:
+        invoice_link = await bot.create_invoice_link(
+            title="SpeechFlow AI — Подписка на 30 дней",
+            description="Безлимитная генерация красивой речи для конференций, совещаний и общения на 1 месяц.",
+            payload=f"sub_30d_{req.user_id}",
+            currency="XTR",
+            prices=[LabeledPrice(label="Подписка на 30 дней", amount=STARS_PRICE)],
+        )
+        return {"invoice_link": invoice_link}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка Telegram Stars: {str(e)}")
 
 
 @app.post("/api/generate")
@@ -407,6 +612,39 @@ async def generate_phrases(req: GenerateRequest):
         raise HTTPException(status_code=500, detail=f"Ошибка генерации: {str(e)}")
 
 
+# --- ОБРАБОТЧИКИ БОТА И ОПЛАТЫ TELEGRAM STARS ---
+@dp.message(CommandStart())
+async def cmd_start(message: types.Message):
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✨ Открыть SpeechFlow AI",
+                    web_app=WebAppInfo(url=WEBAPP_URL),
+                )
+            ]
+        ]
+    )
+    await message.answer(
+        "Привет! Нажми кнопку ниже, чтобы открыть SpeechFlow AI и превращать обычные фразы в красивую речь.",
+        reply_markup=kb,
+    )
+
+
+@dp.pre_checkout_query()
+async def process_pre_checkout(pre_checkout_query: PreCheckoutQuery):
+    await pre_checkout_query.answer(ok=True)
+
+
+@dp.message(F.successful_payment)
+async def process_successful_payment(message: types.Message):
+    user_id = message.from_user.id
+    grant_monthly_subscription(user_id)
+    await message.answer(
+        "🎉 Оплата 59 ⭐ прошла успешно! Подписка на 30 дней активирована. Откройте приложение, чтобы начать."
+    )
+
+
 async def main():
     import uvicorn
 
@@ -414,27 +652,7 @@ async def main():
     config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info")
     server = uvicorn.Server(config)
 
-    if BOT_TOKEN:
-        bot = Bot(token=BOT_TOKEN)
-        dp = Dispatcher()
-
-        @dp.message(CommandStart())
-        async def cmd_start(message: types.Message):
-            kb = InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="✨ Открыть генератор речи",
-                            web_app=WebAppInfo(url=WEBAPP_URL),
-                        )
-                    ]
-                ]
-            )
-            await message.answer(
-                "Привет! Нажми кнопку ниже, чтобы открыть приложение и превращать обычные фразы в красивую речь для конференций и переговоров.",
-                reply_markup=kb,
-            )
-
+    if bot:
         await asyncio.gather(server.serve(), dp.start_polling(bot))
     else:
         await server.serve()
@@ -442,3 +660,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
