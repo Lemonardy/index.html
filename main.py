@@ -259,10 +259,6 @@ HTML_PAGE = """
 
 
 ---
-
-### ЧАСТЬ 2 (вставьте сразу ниже Части 1 в тот же файл `main.py`)
-
-```python
     <!-- Поле ввода текста -->
     <div class="glass rounded-3xl p-5 space-y-4 text-center">
       <label class="block text-xs font-semibold uppercase tracking-widest text-purple-300">
