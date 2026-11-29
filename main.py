@@ -13,8 +13,8 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 # --- НАСТРОЙКИ (все ключи задаются на Render во вкладке Environment!) ---
-BOT_TOKEN = os.getenv("9221023151:AAH7HcBclMHHZkR9hizDcz0A09hI5ayt2lA", "")
-WEBAPP_URL = os.getenv("https://index-html-iasg.onrender.com", "")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+WEBAPP_URL = os.getenv("WEBAPP_URL", "")
 HF_TOKEN = os.getenv("HF_TOKEN", "")
 ADMIN_CODE = "5tipo_-AdmiN"
 
