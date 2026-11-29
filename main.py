@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
-# --- НАСТРОЙКИ (ключи берутся из Environment на Render) ---
+# --- НАСТРОЙКИ (ключи хранятся в Environment на Render) ---
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "")
 HF_TOKEN = os.getenv("HF_TOKEN", "")
@@ -100,17 +100,21 @@ HTML_PAGE = """
   <script src="https://telegram.org"></script>
   <script src="https://tailwindcss.com"></script>
   <style>
+    * {
+      box-sizing: border-box;
+    }
     body {
       background: radial-gradient(circle at top, #083344 0%, #0b1120 48%, #1e1b4b 100%);
       color: #f8fafc;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       min-height: 100vh;
+      text-align: center;
     }
     .glass {
-      background: rgba(15, 23, 42, 0.75);
+      background: rgba(15, 23, 42, 0.78);
       backdrop-filter: blur(18px);
-      border: 1px solid rgba(56, 189, 248, 0.28);
-      box-shadow: 0 10px 30px rgba(8, 145, 178, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      box-shadow: 0 12px 32px rgba(8, 145, 178, 0.14);
     }
     .brand-gradient {
       background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 50%, #8b5cf6 100%);
@@ -121,28 +125,74 @@ HTML_PAGE = """
       -webkit-text-fill-color: transparent;
     }
     .dark-field {
-      background: linear-gradient(145deg, rgba(12, 24, 48, 0.92), rgba(28, 22, 64, 0.92)) !important;
+      background: linear-gradient(145deg, rgba(12, 24, 48, 0.95), rgba(28, 22, 64, 0.95)) !important;
       color: #f0f9ff !important;
-      border: 1.5px solid rgba(56, 189, 248, 0.35);
+      border: 1.5px solid rgba(56, 189, 248, 0.38);
+      text-align: center;
       transition: all 0.25s ease;
     }
     .dark-field::placeholder {
       color: rgba(148, 163, 184, 0.65);
+      text-align: center;
     }
     .dark-field:focus {
       outline: none;
       border-color: #22d3ee;
-      box-shadow: 0 0 20px rgba(34, 211, 238, 0.28);
+      box-shadow: 0 0 22px rgba(34, 211, 238, 0.3);
+    }
+    .pill-btn {
+      border-radius: 9999px !important;
+      transition: transform 0.15s ease, box-shadow 0.2s ease;
+    }
+    .pill-btn:active {
+      transform: scale(0.96);
+    }
+    .arrow-icon {
+      display: inline-block;
+      font-size: 38px;
+      line-height: 1;
+      font-weight: 800;
+      color: #22d3ee;
+      transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      transform: rotate(0deg);
+    }
+    .arrow-icon.rotated {
+      transform: rotate(180deg);
     }
     .style-card {
-      background: linear-gradient(135deg, rgba(6, 182, 212, 0.12), rgba(139, 92, 246, 0.16));
-      border: 1px solid rgba(96, 165, 250, 0.3);
+      background: linear-gradient(135deg, rgba(6, 182, 212, 0.15), rgba(139, 92, 246, 0.2));
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      border-radius: 9999px;
       transition: all 0.2s ease;
     }
-    .style-card:active, .style-card.selected {
-      background: linear-gradient(135deg, rgba(6, 182, 212, 0.35), rgba(139, 92, 246, 0.45));
+    .style-card:active {
+      background: linear-gradient(135deg, rgba(6, 182, 212, 0.4), rgba(139, 92, 246, 0.5));
       border-color: #22d3ee;
-      box-shadow: 0 0 18px rgba(34, 211, 238, 0.3);
+    }
+    .result-card {
+      position: relative;
+      background: linear-gradient(145deg, rgba(14, 30, 58, 0.94), rgba(34, 24, 74, 0.94));
+      border: 1.5px solid rgba(34, 211, 238, 0.4);
+      border-radius: 28px;
+      padding: 22px 38px 20px 24px;
+      text-align: center;
+      color: #ffffff;
+      box-shadow: 0 8px 24px rgba(6, 182, 212, 0.15);
+    }
+    .copy-corner-btn {
+      position: absolute;
+      top: 10px;
+      right: 12px;
+      width: 30px;
+      height: 30px;
+      border-radius: 9999px;
+      background: rgba(6, 182, 212, 0.2);
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      cursor: pointer;
     }
     .hidden-screen {
       display: none !important;
@@ -152,25 +202,25 @@ HTML_PAGE = """
 <body class="p-4 pb-12 max-w-md mx-auto text-center">
 
   <!-- Верхняя панель -->
-  <header class="glass rounded-3xl p-4 mb-6 flex flex-col items-center gap-2.5">
-    <div class="w-full flex items-center justify-between">
+  <header class="glass rounded-[32px] p-4 mb-6 flex flex-col items-center gap-2.5">
+    <div class="w-full flex items-center justify-between gap-2">
       <button id="navSubBtn" type="button" onclick="openPaywallPage()"
-        class="px-4 py-1.5 rounded-full text-xs font-semibold bg-gradient-to-r from-cyan-950 to-purple-950 border border-cyan-400/40 text-cyan-200 active:scale-95 transition">
+        class="pill-btn px-4 py-2 text-xs font-bold bg-gradient-to-r from-cyan-950 to-purple-950 border border-cyan-400/45 text-cyan-200">
         💎 Подписка
       </button>
-      <div id="subBadge" class="px-4 py-1.5 rounded-full text-xs font-semibold bg-slate-900/90 border border-purple-400/40 text-cyan-300">
+      <div id="subBadge" class="px-4 py-2 rounded-full text-xs font-bold bg-slate-900/95 border border-purple-400/45 text-cyan-300">
         Проверка...
       </div>
     </div>
-    <div class="pt-1">
+    <div class="pt-1 text-center">
       <h1 class="text-2xl font-extrabold brand-text tracking-tight">Мастер Речи</h1>
-      <p class="text-xs text-cyan-200/70 mt-0.5">Искусство красивых формулировок</p>
+      <p class="text-xs text-cyan-200/75 mt-0.5">Искусство красивых формулировок</p>
     </div>
   </header>
 
   <!-- СТРАНИЦА 1: ОПЛАТА ПОДПИСКИ (59 STARS) И КОД ДОСТУПА -->
   <main id="paywallScreen" class="space-y-5">
-    <div class="glass rounded-3xl p-6 text-center space-y-4">
+    <div class="glass rounded-[34px] p-6 text-center space-y-4">
       <div class="w-16 h-16 mx-auto rounded-full brand-gradient flex items-center justify-center text-3xl shadow-lg shadow-cyan-500/30">
         ⭐
       </div>
@@ -179,29 +229,29 @@ HTML_PAGE = """
         Превращайте обычные фразы в статусные, мягкие или яркие формулировки для конференций и важных встреч.
       </p>
 
-      <div class="p-4 rounded-3xl bg-gradient-to-r from-cyan-950/80 via-blue-950/80 to-purple-950/80 border border-cyan-400/35">
-        <div class="text-xs uppercase tracking-widest text-cyan-300 font-semibold">Доступ на 30 дней</div>
-        <div class="text-3xl font-extrabold text-white mt-1">59 ⭐ <span class="text-xs font-normal text-slate-300">/ месяц</span></div>
+      <div class="p-4 rounded-full bg-gradient-to-r from-cyan-950/85 via-blue-950/85 to-purple-950/85 border border-cyan-400/40">
+        <div class="text-[11px] uppercase tracking-widest text-cyan-300 font-bold">Доступ на 30 дней</div>
+        <div class="text-3xl font-extrabold text-white mt-0.5">59 ⭐ <span class="text-xs font-normal text-slate-300">/ месяц</span></div>
       </div>
 
       <button id="payStarsBtn" type="button" onclick="payWithStars()"
-        class="w-full py-4 rounded-full brand-gradient font-bold text-white shadow-lg shadow-blue-500/35 active:scale-95 transition">
+        class="pill-btn w-full py-4 brand-gradient font-bold text-white shadow-lg shadow-blue-500/35">
         Оформить за 59 звёзд
       </button>
 
       <button id="backToAppBtn" type="button" onclick="openAppPage()"
-        class="hidden-screen w-full py-3 rounded-full bg-slate-900/80 border border-cyan-500/35 text-xs font-semibold text-cyan-300 active:scale-95 transition">
+        class="hidden-screen pill-btn w-full py-3 bg-slate-900/90 border border-cyan-500/40 text-xs font-bold text-cyan-300">
         ← Вернуться к созданию фраз
       </button>
     </div>
 
     <!-- Ввод кода админа -->
-    <div class="glass rounded-3xl p-5 space-y-3 text-center">
-      <label class="block text-xs font-semibold text-purple-300 uppercase tracking-widest">Есть код доступа?</label>
+    <div class="glass rounded-[34px] p-5 space-y-3 text-center">
+      <label class="block text-xs font-bold text-purple-300 uppercase tracking-widest">Есть код доступа?</label>
       <input id="promoInput" type="text" placeholder="Введите секретный код..."
-        class="dark-field w-full rounded-full px-5 py-3.5 text-sm text-center" />
+        class="dark-field w-full rounded-full px-5 py-3.5 text-sm" />
       <button id="promoBtn" type="button" onclick="activatePromo()"
-        class="w-full py-3.5 rounded-full bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 active:scale-95 text-sm font-bold text-white shadow-md shadow-purple-500/25 transition">
+        class="pill-btn w-full py-3.5 bg-gradient-to-r from-blue-600 to-purple-600 text-sm font-bold text-white shadow-md shadow-purple-500/30">
         Войти по коду
       </button>
       <p id="promoMsg" class="text-xs text-rose-400 hidden-screen"></p>
@@ -209,73 +259,77 @@ HTML_PAGE = """
   </main>
 
   <!-- СТРАНИЦА 2: ГЕНЕРАТОР РЕЧИ -->
-  <main id="appScreen" class="hidden-screen space-y-5">
-
-    <!-- Выбор стиля речи (сначала большая стрелка ^, затем выбранный вид) -->
-    <div class="glass rounded-3xl p-4 space-y-3">
-      <div class="text-xs font-semibold uppercase tracking-widest text-cyan-300">Выберите стиль речи</div>
+     <!-- Выбор стиля речи: сначала большая стрелка ^, затем выбранный вид -->
+    <div class="glass rounded-[34px] p-5 space-y-3 text-center">
+      <div class="text-xs font-bold uppercase tracking-widest text-cyan-300">Вид речи</div>
 
       <button type="button" id="dropdownToggle" onclick="toggleStyleMenu()"
-        class="w-full py-3.5 px-5 rounded-3xl bg-gradient-to-r from-cyan-950/90 via-blue-950/90 to-purple-950/90 border border-cyan-400/45 flex flex-col items-center justify-center gap-1 active:scale-[0.98] transition shadow-lg">
-        <span id="dropdownArrow" class="text-2xl font-extrabold text-cyan-300 leading-none transition-transform duration-300">^</span>
-        <div id="selectedBadge" class="hidden-screen flex items-center justify-center gap-2 pt-1">
+        class="pill-btn w-full py-3.5 px-6 bg-gradient-to-r from-cyan-950/90 via-blue-950/90 to-purple-950/90 border border-cyan-400/50 flex flex-col items-center justify-center shadow-lg">
+        <span id="dropdownArrow" class="arrow-icon">^</span>
+        <div id="selectedBadge" class="hidden-screen flex items-center justify-center gap-2 mt-1">
           <span id="selectedStyleIcon" class="text-xl">🎙️</span>
           <span id="selectedStyleTitle" class="text-sm font-bold text-white">На совещании</span>
         </div>
-        <span id="chooseHint" class="text-xs text-purple-200/80">Нажмите, чтобы выбрать вид речи</span>
       </button>
 
-      <!-- Раскрывающийся красивый список -->
-      <div id="styleMenu" class="hidden-screen pt-1 space-y-2">
+      <!-- Раскрывающийся список с круглыми кнопками -->
+      <div id="styleMenu" class="hidden-screen pt-2 space-y-2.5">
         <button type="button" onclick="chooseStyle('meeting', '🎙️', 'На совещании')"
-          class="style-card w-full p-3.5 rounded-2xl flex flex-col items-center justify-center text-center">
-          <span class="text-2xl mb-1">🎙️</span>
-          <div class="text-sm font-bold text-white">На совещании</div>
-          <div class="text-[11px] text-cyan-200/80">Деловой, дипломатичный и статусный</div>
+          class="style-card w-full py-3 px-5 flex flex-col items-center justify-center text-center">
+          <div class="flex items-center justify-center gap-2">
+            <span class="text-xl">🎙️</span>
+            <span class="text-sm font-bold text-white">На совещании</span>
+          </div>
+          <div class="text-[11px] text-cyan-200/80 mt-0.5">Деловой и статусный</div>
         </button>
 
         <button type="button" onclick="chooseStyle('gentle', '🌸', 'Ласковый')"
-          class="style-card w-full p-3.5 rounded-2xl flex flex-col items-center justify-center text-center">
-          <span class="text-2xl mb-1">🌸</span>
-          <div class="text-sm font-bold text-white">Ласковый</div>
-          <div class="text-[11px] text-cyan-200/80">Мягкий, тёплый и располагающий</div>
+          class="style-card w-full py-3 px-5 flex flex-col items-center justify-center text-center">
+          <div class="flex items-center justify-center gap-2">
+            <span class="text-xl">🌸</span>
+            <span class="text-sm font-bold text-white">Ласковый</span>
+          </div>
+          <div class="text-[11px] text-cyan-200/80 mt-0.5">Мягкий и тёплый</div>
         </button>
 
         <button type="button" onclick="chooseStyle('adult', '👔', 'Взрослый')"
-          class="style-card w-full p-3.5 rounded-2xl flex flex-col items-center justify-center text-center">
-          <span class="text-2xl mb-1">👔</span>
-          <div class="text-sm font-bold text-white">Взрослый</div>
-          <div class="text-[11px] text-cyan-200/80">Уверенный, зрелый и спокойный</div>
+          class="style-card w-full py-3 px-5 flex flex-col items-center justify-center text-center">
+          <div class="flex items-center justify-center gap-2">
+            <span class="text-xl">👔</span>
+            <span class="text-sm font-bold text-white">Взрослый</span>
+          </div>
+          <div class="text-[11px] text-cyan-200/80 mt-0.5">Уверенный и зрелый</div>
         </button>
 
         <button type="button" onclick="chooseStyle('rude', '⚡', 'Грубый')"
-          class="style-card w-full p-3.5 rounded-2xl flex flex-col items-center justify-center text-center">
-          <span class="text-2xl mb-1">⚡</span>
-          <div class="text-sm font-bold text-white">Грубый</div>
-          <div class="text-[11px] text-cyan-200/80">Жёсткий, дерзкий и прямой</div>
+          class="style-card w-full py-3 px-5 flex flex-col items-center justify-center text-center">
+          <div class="flex items-center justify-center gap-2">
+            <span class="text-xl">⚡</span>
+            <span class="text-sm font-bold text-white">Грубый</span>
+          </div>
+          <div class="text-[11px] text-cyan-200/80 mt-0.5">Жёсткий и дерзкий</div>
         </button>
       </div>
     </div>
 
-
-    <!-- Поле ввода текста -->
-    <div class="glass rounded-3xl p-5 space-y-4 text-center">
-      <label class="block text-xs font-semibold uppercase tracking-widest text-purple-300">
+<!-- Поле ввода текста -->
+    <div class="glass rounded-[34px] p-5 space-y-4 text-center">
+      <label class="block text-xs font-bold uppercase tracking-widest text-purple-300">
         Ваша обычная фраза
       </label>
       <textarea id="phraseInput" rows="3" placeholder="Например: Привет, давайте быстрее начнём..."
-        class="dark-field w-full rounded-3xl p-4 text-sm text-center resize-none"></textarea>
+        class="dark-field w-full rounded-[28px] p-4 text-sm resize-none"></textarea>
 
       <button type="button" id="generateBtn" onclick="generateSpeech()"
-        class="w-full py-4 rounded-full brand-gradient font-bold text-white shadow-lg shadow-purple-600/35 active:scale-95 transition flex items-center justify-center gap-2">
+        class="pill-btn w-full py-4 brand-gradient font-bold text-white shadow-lg shadow-purple-600/35 flex items-center justify-center gap-2">
         <span>✨ Сделать красиво</span>
       </button>
     </div>
 
     <!-- Готовые варианты -->
     <div id="resultsContainer" class="space-y-3 hidden-screen text-center">
-      <h3 class="text-xs font-semibold uppercase tracking-widest text-cyan-300">
-        Нажмите на вариант, чтобы скопировать
+      <h3 class="text-xs font-bold uppercase tracking-widest text-cyan-300">
+        Готовые варианты
       </h3>
       <div id="variantsList" class="space-y-3"></div>
     </div>
@@ -329,10 +383,10 @@ HTML_PAGE = """
       const arrow = document.getElementById('dropdownArrow');
       if (isMenuOpen) {
         menu.classList.remove('hidden-screen');
-        arrow.style.transform = 'rotate(180deg)';
+        arrow.classList.add('rotated');
       } else {
         menu.classList.add('hidden-screen');
-        arrow.style.transform = 'rotate(0deg)';
+        arrow.classList.remove('rotated');
       }
     }
 
@@ -341,11 +395,10 @@ HTML_PAGE = """
       document.getElementById('selectedStyleIcon').textContent = icon;
       document.getElementById('selectedStyleTitle').textContent = title;
       document.getElementById('selectedBadge').classList.remove('hidden-screen');
-      document.getElementById('chooseHint').classList.add('hidden-screen');
 
       isMenuOpen = false;
       document.getElementById('styleMenu').classList.add('hidden-screen');
-      document.getElementById('dropdownArrow').style.transform = 'rotate(0deg)';
+      document.getElementById('dropdownArrow').classList.remove('rotated');
     }
 
     async function loadStatus() {
@@ -369,15 +422,15 @@ HTML_PAGE = """
       if (hasAccess) {
         if (status.is_admin) {
           badge.innerHTML = '👑 Админ • Безлимит';
-          badge.className = 'px-4 py-1.5 rounded-full text-xs font-semibold bg-purple-950/90 border border-purple-400/50 text-purple-200';
+          badge.className = 'px-4 py-2 rounded-full text-xs font-bold bg-purple-950/95 border border-purple-400/50 text-purple-200';
         } else {
           badge.innerHTML = '⏳ Осталось: ' + pluralDays(status.days_left);
-          badge.className = 'px-4 py-1.5 rounded-full text-xs font-semibold bg-cyan-950/90 border border-cyan-400/45 text-cyan-300';
+          badge.className = 'px-4 py-2 rounded-full text-xs font-bold bg-cyan-950/95 border border-cyan-400/45 text-cyan-300';
         }
         openAppPage();
       } else {
         badge.innerHTML = '🔒 Нет подписки';
-        badge.className = 'px-4 py-1.5 rounded-full text-xs font-semibold bg-slate-900 border border-rose-500/45 text-rose-300';
+        badge.className = 'px-4 py-2 rounded-full text-xs font-bold bg-slate-900 border border-rose-500/45 text-rose-300';
         openPaywallPage();
       }
     }
@@ -459,6 +512,23 @@ HTML_PAGE = """
       }
     }
 
+    function copyOnlyText(textToCopy, btnEl) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(textToCopy);
+      } else {
+        const tmp = document.createElement('textarea');
+        tmp.value = textToCopy;
+        document.body.appendChild(tmp);
+        tmp.select();
+        document.execCommand('copy');
+        document.body.removeChild(tmp);
+      }
+      btnEl.textContent = '✅';
+      setTimeout(function() {
+        btnEl.textContent = '📋';
+      }, 1500);
+    }
+
     async function generateSpeech() {
       if (!hasAccess) {
         openPaywallPage();
@@ -488,18 +558,30 @@ HTML_PAGE = """
 
         const list = document.getElementById('variantsList');
         list.innerHTML = '';
+
         data.variants.forEach(function(variant) {
+          const cleanPhrase = String(variant).trim();
+          if (!cleanPhrase) return;
+
           const card = document.createElement('div');
-          card.className = 'glass rounded-3xl p-4 text-sm text-slate-100 border border-cyan-400/35 hover:border-purple-400 cursor-pointer transition active:scale-[0.98] flex flex-col items-center text-center gap-2';
-          card.innerHTML = '<span class="leading-relaxed">' + variant + '</span><span class="text-[11px] font-semibold text-cyan-300">📋 Нажмите, чтобы скопировать</span>';
-          card.onclick = function() {
-            navigator.clipboard.writeText(variant);
-            const hint = card.querySelector('span:last-child');
-            hint.textContent = '✅ Скопировано!';
-            setTimeout(function() {
-              hint.textContent = '📋 Нажмите, чтобы скопировать';
-            }, 1500);
+          card.className = 'result-card';
+
+          const textDiv = document.createElement('div');
+          textDiv.className = 'text-sm font-medium text-white leading-relaxed text-center';
+          textDiv.textContent = cleanPhrase;
+
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'copy-corner-btn';
+          copyBtn.title = 'Скопировать';
+          copyBtn.textContent = '📋';
+          copyBtn.onclick = function(e) {
+            e.stopPropagation();
+            copyOnlyText(cleanPhrase, copyBtn);
           };
+
+          card.appendChild(textDiv);
+          card.appendChild(copyBtn);
           list.appendChild(card);
         });
 
@@ -575,8 +657,8 @@ async def generate_phrases(req: GenerateRequest):
     system_prompt = (
         f"Ты — эксперт по коммуникациям и риторике. Перефразируй фразу пользователя, "
         f"сделав речь красивой и выразительной. Стиль общения: {chosen_style}. "
-        f"Дай ровно 3 разных варианта. Верни только список из 3 вариантов, разделённых символом '|||', "
-        f"без нумерации, кавычек и лишних вступлений."
+        f"Дай ровно 3 разных варианта на русском языке. Верни только список из 3 вариантов, "
+        f"разделённых символом '|||', без нумерации, кавычек и лишних вступлений."
     )
 
     try:
@@ -589,18 +671,17 @@ async def generate_phrases(req: GenerateRequest):
             temperature=0.8,
         )
 
-        # Безопасное извлечение текста (защита от str object has no attribute choices)
         raw_text = ""
         if isinstance(response, str):
             try:
                 parsed = json.loads(response)
-                raw_text = parsed.get("choices", [{}]).get("message", {}).get("content", response)
+                raw_text = parsed.get("choices", [{}])[0].get("message", {}).get("content", response)
             except Exception:
                 raw_text = response
         elif isinstance(response, dict):
-            raw_text = response.get("choices", [{}]).get("message", {}).get("content", "")
+            raw_text = response.get("choices", [{}])[0].get("message", {}).get("content", "")
         elif hasattr(response, "choices") and response.choices:
-            raw_text = response.choices.message.content or ""
+            raw_text = response.choices[0].message.content or ""
 
         if "|||" in raw_text:
             variants = [v.strip() for v in raw_text.split("|||") if v.strip()]
