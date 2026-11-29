@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from datetime import datetime, timedelta
 from typing import Dict
@@ -18,7 +19,7 @@ from fastapi.responses import HTMLResponse
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 
-# --- НАСТРОЙКИ (ключи хранятся в Environment на Render!) ---
+# --- НАСТРОЙКИ (ключи берутся из Environment на Render) ---
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "")
 HF_TOKEN = os.getenv("HF_TOKEN", "")
@@ -38,14 +39,11 @@ ai_client = AsyncOpenAI(
     base_url="https://huggingface.co",
 )
 
-# Хранилище пользователей: {user_id: {"expires_at": datetime, "is_admin": bool}}
 users_db: Dict[int, dict] = {}
-
 bot = Bot(token=BOT_TOKEN) if BOT_TOKEN else None
 dp = Dispatcher()
 
 
-# --- МОДЕЛИ ДАННЫХ ---
 class StatusRequest(BaseModel):
     user_id: int
 
@@ -65,7 +63,6 @@ class GenerateRequest(BaseModel):
     style: str
 
 
-# --- ЛОГИКА ПОДПИСКИ ---
 def get_user_subscription(user_id: int) -> dict:
     user = users_db.get(user_id)
     now = datetime.now()
@@ -93,27 +90,27 @@ def grant_monthly_subscription(user_id: int):
     users_db[user_id] = {"is_admin": False, "expires_at": new_expiry}
 
 
-# --- ИНТЕРФЕЙС MINI APP (2 ОТДЕЛЬНЫХ ЭКРАНА + ВЫПАДАЮЩИЙ СПИСОК + STARS) ---
 HTML_PAGE = """
 <!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>SpeechFlow AI</title>
+  <title>Мастер Речи</title>
   <script src="https://telegram.org"></script>
   <script src="https://tailwindcss.com"></script>
   <style>
     body {
-      background: radial-gradient(circle at top left, #083344 0%, #0f172a 45%, #1e1b4b 100%);
+      background: radial-gradient(circle at top, #083344 0%, #0b1120 48%, #1e1b4b 100%);
       color: #f8fafc;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       min-height: 100vh;
     }
     .glass {
-      background: rgba(15, 23, 42, 0.72);
-      backdrop-filter: blur(16px);
-      border: 1px solid rgba(56, 189, 248, 0.25);
+      background: rgba(15, 23, 42, 0.75);
+      backdrop-filter: blur(18px);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      box-shadow: 0 10px 30px rgba(8, 145, 178, 0.12);
     }
     .brand-gradient {
       background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 50%, #8b5cf6 100%);
@@ -123,161 +120,183 @@ HTML_PAGE = """
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
     }
+    .dark-field {
+      background: linear-gradient(145deg, rgba(12, 24, 48, 0.92), rgba(28, 22, 64, 0.92)) !important;
+      color: #f0f9ff !important;
+      border: 1.5px solid rgba(56, 189, 248, 0.35);
+      transition: all 0.25s ease;
+    }
+    .dark-field::placeholder {
+      color: rgba(148, 163, 184, 0.65);
+    }
+    .dark-field:focus {
+      outline: none;
+      border-color: #22d3ee;
+      box-shadow: 0 0 20px rgba(34, 211, 238, 0.28);
+    }
+    .style-card {
+      background: linear-gradient(135deg, rgba(6, 182, 212, 0.12), rgba(139, 92, 246, 0.16));
+      border: 1px solid rgba(96, 165, 250, 0.3);
+      transition: all 0.2s ease;
+    }
+    .style-card:active, .style-card.selected {
+      background: linear-gradient(135deg, rgba(6, 182, 212, 0.35), rgba(139, 92, 246, 0.45));
+      border-color: #22d3ee;
+      box-shadow: 0 0 18px rgba(34, 211, 238, 0.3);
+    }
     .hidden-screen {
       display: none !important;
     }
   </style>
 </head>
-<body class="p-4 pb-10">
+<body class="p-4 pb-12 max-w-md mx-auto text-center">
 
   <!-- Верхняя панель -->
-  <header class="glass rounded-2xl p-3.5 mb-5 flex items-center justify-between shadow-lg">
-    <div class="flex items-center gap-2.5">
-      <button id="navSubBtn" onclick="openPaywallPage()"
-        class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-950/80 border border-purple-400/40 text-purple-200 active:scale-95 transition">
+  <header class="glass rounded-3xl p-4 mb-6 flex flex-col items-center gap-2.5">
+    <div class="w-full flex items-center justify-between">
+      <button id="navSubBtn" type="button" onclick="openPaywallPage()"
+        class="px-4 py-1.5 rounded-full text-xs font-semibold bg-gradient-to-r from-cyan-950 to-purple-950 border border-cyan-400/40 text-cyan-200 active:scale-95 transition">
         💎 Подписка
       </button>
-      <div>
-        <h1 class="text-base font-bold brand-text leading-tight">SpeechFlow AI</h1>
-        <p class="text-[11px] text-cyan-200/70">Красивая речь</p>
+      <div id="subBadge" class="px-4 py-1.5 rounded-full text-xs font-semibold bg-slate-900/90 border border-purple-400/40 text-cyan-300">
+        Проверка...
       </div>
     </div>
-    <div id="subBadge" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800/90 border border-cyan-500/30 text-cyan-300">
-      Проверка...
+    <div class="pt-1">
+      <h1 class="text-2xl font-extrabold brand-text tracking-tight">Мастер Речи</h1>
+      <p class="text-xs text-cyan-200/70 mt-0.5">Искусство красивых формулировок</p>
     </div>
   </header>
 
   <!-- СТРАНИЦА 1: ОПЛАТА ПОДПИСКИ (59 STARS) И КОД ДОСТУПА -->
-  <main id="paywallScreen" class="space-y-4">
-    <div class="glass rounded-3xl p-6 text-center space-y-4 shadow-xl">
-      <div class="w-16 h-16 mx-auto rounded-2xl brand-gradient flex items-center justify-center text-3xl shadow-lg shadow-indigo-500/30">
+  <main id="paywallScreen" class="space-y-5">
+    <div class="glass rounded-3xl p-6 text-center space-y-4">
+      <div class="w-16 h-16 mx-auto rounded-full brand-gradient flex items-center justify-center text-3xl shadow-lg shadow-cyan-500/30">
         ⭐
       </div>
-      <h2 class="text-2xl font-bold text-white">Подписка SpeechFlow AI</h2>
+      <h2 class="text-xl font-bold text-white">Подписка на Мастер Речи</h2>
       <p class="text-sm text-slate-300 leading-relaxed">
-        Получите полный доступ к генератору красивой, деловой и уверенной речи для конференций и важных переговоров.
+        Превращайте обычные фразы в статусные, мягкие или яркие формулировки для конференций и важных встреч.
       </p>
 
-      <div class="p-4 rounded-2xl bg-gradient-to-r from-cyan-950/70 via-blue-950/70 to-purple-950/70 border border-purple-400/30">
-        <div class="text-xs uppercase tracking-wider text-cyan-300 font-semibold">Тариф на 30 дней</div>
+      <div class="p-4 rounded-3xl bg-gradient-to-r from-cyan-950/80 via-blue-950/80 to-purple-950/80 border border-cyan-400/35">
+        <div class="text-xs uppercase tracking-widest text-cyan-300 font-semibold">Доступ на 30 дней</div>
         <div class="text-3xl font-extrabold text-white mt-1">59 ⭐ <span class="text-xs font-normal text-slate-300">/ месяц</span></div>
       </div>
 
-      <button id="payStarsBtn" onclick="payWithStars()"
-        class="w-full py-3.5 rounded-2xl brand-gradient font-bold text-white shadow-lg shadow-blue-500/30 active:scale-95 transition">
+      <button id="payStarsBtn" type="button" onclick="payWithStars()"
+        class="w-full py-4 rounded-full brand-gradient font-bold text-white shadow-lg shadow-blue-500/35 active:scale-95 transition">
         Оформить за 59 звёзд
       </button>
 
-      <button id="backToAppBtn" onclick="openAppPage()"
-        class="hidden-screen w-full py-2.5 rounded-xl bg-slate-800/80 border border-cyan-500/30 text-xs font-semibold text-cyan-300">
-        ← Вернуться к генератору речи
+      <button id="backToAppBtn" type="button" onclick="openAppPage()"
+        class="hidden-screen w-full py-3 rounded-full bg-slate-900/80 border border-cyan-500/35 text-xs font-semibold text-cyan-300 active:scale-95 transition">
+        ← Вернуться к созданию фраз
       </button>
     </div>
 
     <!-- Ввод кода админа -->
-    <div class="glass rounded-2xl p-4 space-y-3">
-      <label class="block text-xs font-semibold text-purple-300 uppercase tracking-wider">Есть код доступа?</label>
-      <div class="flex gap-2">
-        <input id="promoInput" type="text" placeholder="Введите код..."
-          class="flex-1 bg-slate-900/80 border border-indigo-500/30 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400" />
-        <button id="promoBtn" type="button" onclick="activatePromo()"
-          class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-sm font-semibold text-white transition cursor-pointer">
-          Войти
-        </button>
-      </div>
+    <div class="glass rounded-3xl p-5 space-y-3 text-center">
+      <label class="block text-xs font-semibold text-purple-300 uppercase tracking-widest">Есть код доступа?</label>
+      <input id="promoInput" type="text" placeholder="Введите секретный код..."
+        class="dark-field w-full rounded-full px-5 py-3.5 text-sm text-center" />
+      <button id="promoBtn" type="button" onclick="activatePromo()"
+        class="w-full py-3.5 rounded-full bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 active:scale-95 text-sm font-bold text-white shadow-md shadow-purple-500/25 transition">
+        Войти по коду
+      </button>
       <p id="promoMsg" class="text-xs text-rose-400 hidden-screen"></p>
     </div>
   </main>
 
-  <!-- СТРАНИЦА 2: ГЕНЕРАТОР РЕЧИ (ТОЛЬКО С ПОДПИСКОЙ ИЛИ КОДОМ) -->
+  <!-- СТРАНИЦА 2: ГЕНЕРАТОР РЕЧИ -->
   <main id="appScreen" class="hidden-screen space-y-5">
 
-    <!-- Выпадающий список выбора речи со стрелкой ^ -->
-    <div class="relative">
-      <label class="block text-xs font-semibold uppercase tracking-wider text-cyan-300 mb-2">
-        Стиль речи
-      </label>
+    <!-- Выбор стиля речи (сначала большая стрелка ^, затем выбранный вид) -->
+    <div class="glass rounded-3xl p-4 space-y-3">
+      <div class="text-xs font-semibold uppercase tracking-widest text-cyan-300">Выберите стиль речи</div>
 
       <button type="button" id="dropdownToggle" onclick="toggleStyleMenu()"
-        class="w-full glass rounded-2xl p-3.5 flex items-center justify-between text-left border border-cyan-400/40 active:scale-[0.99] transition">
-        <div class="flex items-center gap-3">
-          <span id="selectedStyleIcon" class="text-2xl">🎙️</span>
-          <div>
-            <div id="selectedStyleTitle" class="text-sm font-bold text-white">На совещании</div>
-            <div id="selectedStyleDesc" class="text-[11px] text-cyan-200/70">Деловой и статусный</div>
-          </div>
+        class="w-full py-3.5 px-5 rounded-3xl bg-gradient-to-r from-cyan-950/90 via-blue-950/90 to-purple-950/90 border border-cyan-400/45 flex flex-col items-center justify-center gap-1 active:scale-[0.98] transition shadow-lg">
+        <span id="dropdownArrow" class="text-2xl font-extrabold text-cyan-300 leading-none transition-transform duration-300">^</span>
+        <div id="selectedBadge" class="hidden-screen flex items-center justify-center gap-2 pt-1">
+          <span id="selectedStyleIcon" class="text-xl">🎙️</span>
+          <span id="selectedStyleTitle" class="text-sm font-bold text-white">На совещании</span>
         </div>
-        <span id="dropdownArrow" class="text-cyan-300 font-bold text-lg transition-transform duration-200">^</span>
+        <span id="chooseHint" class="text-xs text-purple-200/80">Нажмите, чтобы выбрать вид речи</span>
       </button>
 
-      <!-- Раскрывающийся список вариантов -->
-      <div id="styleMenu" class="hidden-screen mt-2 glass rounded-2xl p-2 space-y-1.5 border border-purple-400/40 shadow-2xl">
-        <button type="button" onclick="chooseStyle('meeting', '🎙️', 'На совещании', 'Деловой и статусный')"
-          class="w-full p-2.5 rounded-xl hover:bg-cyan-500/20 flex items-center gap-3 text-left transition">
-          <span class="text-xl">🎙️</span>
-          <div>
-            <div class="text-sm font-semibold text-white">На совещании</div>
-            <div class="text-[11px] text-cyan-200/70">Деловой и статусный</div>
-          </div>
+      <!-- Раскрывающийся красивый список -->
+      <div id="styleMenu" class="hidden-screen pt-1 space-y-2">
+        <button type="button" onclick="chooseStyle('meeting', '🎙️', 'На совещании')"
+          class="style-card w-full p-3.5 rounded-2xl flex flex-col items-center justify-center text-center">
+          <span class="text-2xl mb-1">🎙️</span>
+          <div class="text-sm font-bold text-white">На совещании</div>
+          <div class="text-[11px] text-cyan-200/80">Деловой, дипломатичный и статусный</div>
         </button>
 
-        <button type="button" onclick="chooseStyle('gentle', '🌸', 'Ласковый', 'Мягкий и тёплый')"
-          class="w-full p-2.5 rounded-xl hover:bg-cyan-500/20 flex items-center gap-3 text-left transition">
-          <span class="text-xl">🌸</span>
-          <div>
-            <div class="text-sm font-semibold text-white">Ласковый</div>
-            <div class="text-[11px] text-cyan-200/70">Мягкий и тёплый</div>
-          </div>
+        <button type="button" onclick="chooseStyle('gentle', '🌸', 'Ласковый')"
+          class="style-card w-full p-3.5 rounded-2xl flex flex-col items-center justify-center text-center">
+          <span class="text-2xl mb-1">🌸</span>
+          <div class="text-sm font-bold text-white">Ласковый</div>
+          <div class="text-[11px] text-cyan-200/80">Мягкий, тёплый и располагающий</div>
         </button>
 
-        <button type="button" onclick="chooseStyle('adult', '👔', 'Взрослый', 'Уверенный и зрелый')"
-          class="w-full p-2.5 rounded-xl hover:bg-cyan-500/20 flex items-center gap-3 text-left transition">
-          <span class="text-xl">👔</span>
-          <div>
-            <div class="text-sm font-semibold text-white">Взрослый</div>
-            <div class="text-[11px] text-cyan-200/70">Уверенный и зрелый</div>
-          </div>
+        <button type="button" onclick="chooseStyle('adult', '👔', 'Взрослый')"
+          class="style-card w-full p-3.5 rounded-2xl flex flex-col items-center justify-center text-center">
+          <span class="text-2xl mb-1">👔</span>
+          <div class="text-sm font-bold text-white">Взрослый</div>
+          <div class="text-[11px] text-cyan-200/80">Уверенный, зрелый и спокойный</div>
         </button>
 
-        <button type="button" onclick="chooseStyle('rude', '⚡', 'Грубый', 'Жёсткий и дерзкий')"
-          class="w-full p-2.5 rounded-xl hover:bg-cyan-500/20 flex items-center gap-3 text-left transition">
-          <span class="text-xl">⚡</span>
-          <div>
-            <div class="text-sm font-semibold text-white">Грубый</div>
-            <div class="text-[11px] text-cyan-200/70">Жёсткий и дерзкий</div>
-          </div>
+        <button type="button" onclick="chooseStyle('rude', '⚡', 'Грубый')"
+          class="style-card w-full p-3.5 rounded-2xl flex flex-col items-center justify-center text-center">
+          <span class="text-2xl mb-1">⚡</span>
+          <div class="text-sm font-bold text-white">Грубый</div>
+          <div class="text-[11px] text-cyan-200/80">Жёсткий, дерзкий и прямой</div>
         </button>
       </div>
     </div>
 
+
+---
+
+### ЧАСТЬ 2 (вставьте сразу ниже Части 1 в тот же файл `main.py`)
+
+```python
     <!-- Поле ввода текста -->
-    <div class="glass rounded-2xl p-4 space-y-3">
-      <label class="block text-xs font-semibold uppercase tracking-wider text-purple-300">
+    <div class="glass rounded-3xl p-5 space-y-4 text-center">
+      <label class="block text-xs font-semibold uppercase tracking-widest text-purple-300">
         Ваша обычная фраза
       </label>
       <textarea id="phraseInput" rows="3" placeholder="Например: Привет, давайте быстрее начнём..."
-        class="w-full bg-slate-900/80 border border-blue-500/30 rounded-xl p-3 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400 resize-none"></textarea>
+        class="dark-field w-full rounded-3xl p-4 text-sm text-center resize-none"></textarea>
 
       <button type="button" id="generateBtn" onclick="generateSpeech()"
-        class="w-full py-3.5 rounded-xl brand-gradient font-bold text-white shadow-lg shadow-purple-600/30 active:scale-95 transition flex items-center justify-center gap-2 cursor-pointer">
+        class="w-full py-4 rounded-full brand-gradient font-bold text-white shadow-lg shadow-purple-600/35 active:scale-95 transition flex items-center justify-center gap-2">
         <span>✨ Сделать красиво</span>
       </button>
     </div>
 
-    <div id="resultsContainer" class="space-y-3 hidden-screen">
-      <h3 class="text-xs font-semibold uppercase tracking-wider text-cyan-300">Варианты для вас (нажмите, чтобы скопировать)</h3>
-      <div id="variantsList" class="space-y-2.5"></div>
+    <!-- Готовые варианты -->
+    <div id="resultsContainer" class="space-y-3 hidden-screen text-center">
+      <h3 class="text-xs font-semibold uppercase tracking-widest text-cyan-300">
+        Нажмите на вариант, чтобы скопировать
+      </h3>
+      <div id="variantsList" class="space-y-3"></div>
     </div>
   </main>
 
   <script>
-    const tg = window.Telegram ? window.Telegram.WebApp : null;
+    const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
     if (tg) {
       tg.ready();
       tg.expand();
     }
 
-    const userId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) ? tg.initDataUnsafe.user.id : 123456789;
+    const userId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id)
+      ? tg.initDataUnsafe.user.id
+      : 123456789;
+
     let currentStyle = 'meeting';
     let hasAccess = false;
     let isMenuOpen = false;
@@ -322,11 +341,13 @@ HTML_PAGE = """
       }
     }
 
-    function chooseStyle(styleKey, icon, title, desc) {
+    function chooseStyle(styleKey, icon, title) {
       currentStyle = styleKey;
       document.getElementById('selectedStyleIcon').textContent = icon;
       document.getElementById('selectedStyleTitle').textContent = title;
-      document.getElementById('selectedStyleDesc').textContent = desc;
+      document.getElementById('selectedBadge').classList.remove('hidden-screen');
+      document.getElementById('chooseHint').classList.add('hidden-screen');
+
       isMenuOpen = false;
       document.getElementById('styleMenu').classList.add('hidden-screen');
       document.getElementById('dropdownArrow').style.transform = 'rotate(0deg)';
@@ -353,15 +374,15 @@ HTML_PAGE = """
       if (hasAccess) {
         if (status.is_admin) {
           badge.innerHTML = '👑 Админ • Безлимит';
-          badge.className = 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-900/70 border border-purple-400/50 text-purple-200';
+          badge.className = 'px-4 py-1.5 rounded-full text-xs font-semibold bg-purple-950/90 border border-purple-400/50 text-purple-200';
         } else {
           badge.innerHTML = '⏳ Осталось: ' + pluralDays(status.days_left);
-          badge.className = 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-950/80 border border-cyan-400/40 text-cyan-300';
+          badge.className = 'px-4 py-1.5 rounded-full text-xs font-semibold bg-cyan-950/90 border border-cyan-400/45 text-cyan-300';
         }
         openAppPage();
       } else {
         badge.innerHTML = '🔒 Нет подписки';
-        badge.className = 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 border border-rose-500/40 text-rose-300';
+        badge.className = 'px-4 py-1.5 rounded-full text-xs font-semibold bg-slate-900 border border-rose-500/45 text-rose-300';
         openPaywallPage();
       }
     }
@@ -379,7 +400,7 @@ HTML_PAGE = """
       }
 
       btn.disabled = true;
-      btn.textContent = '...';
+      btn.textContent = 'Проверяем...';
 
       try {
         const res = await fetch('/api/promo', {
@@ -398,18 +419,18 @@ HTML_PAGE = """
           msg.classList.remove('hidden-screen');
         }
       } catch (e) {
-        msg.textContent = 'Ошибка соединения с сервером';
+        msg.textContent = 'Ошибка соединения';
         msg.classList.remove('hidden-screen');
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Войти';
+        btn.textContent = 'Войти по коду';
       }
     }
 
     async function payWithStars() {
       const btn = document.getElementById('payStarsBtn');
       btn.disabled = true;
-      btn.textContent = '⏳ Создаём счёт на 59 ⭐...';
+      btn.textContent = '⏳ Открываем оплату 59 ⭐...';
 
       try {
         const res = await fetch('/api/create-invoice', {
@@ -420,56 +441,23 @@ HTML_PAGE = """
         const data = await res.json();
 
         if (!res.ok || !data.invoice_link) {
-          alert(data.detail || 'Не удалось создать счёт. Откройте приложение внутри Telegram.');
+          alert(data.detail || 'Не удалось создать счёт на оплату');
           return;
         }
 
-        if (tg && tg.openInvoice) {
+        if (tg && typeof tg.openInvoice === 'function') {
           tg.openInvoice(data.invoice_link, async function(paymentStatus) {
             if (paymentStatus === 'paid') {
               await loadStatus();
             }
           });
+        } else if (tg && typeof tg.openTelegramLink === 'function') {
+          tg.openTelegramLink(data.invoice_link);
         } else {
-          alert('Оплата звёздами доступна только при открытии внутри Telegram!');
+          window.location.href = data.invoice_link;
         }
       } catch (e) {
-        alert('Ошибка при создании платежа');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Оформить за 59 звёзд';
-      }
-    }
-
-    async function payWithStars() {
-      const btn = document.getElementById('payStarsBtn');
-      btn.disabled = true;
-      btn.textContent = '⏳ Создаём счёт на 59 ⭐...';
-
-      try {
-        const res = await fetch('/api/create-invoice', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ user_id: userId })
-        });
-        const data = await res.json();
-
-        if (!res.ok || !data.invoice_link) {
-          alert(data.detail || 'Не удалось создать счёт. Откройте приложение внутри Telegram.');
-          return;
-        }
-
-        if (tg && tg.openInvoice) {
-          tg.openInvoice(data.invoice_link, async function(paymentStatus) {
-            if (paymentStatus === 'paid') {
-              await loadStatus();
-            }
-          });
-        } else {
-          alert('Оплата звёздами доступна только при открытии внутри Telegram!');
-        }
-      } catch (e) {
-        alert('Ошибка при создании платежа');
+        alert('Ошибка при запуске оплаты: ' + e.message);
       } finally {
         btn.disabled = false;
         btn.textContent = 'Оформить за 59 звёзд';
@@ -487,7 +475,7 @@ HTML_PAGE = """
 
       const btn = document.getElementById('generateBtn');
       btn.disabled = true;
-      btn.innerHTML = '⏳ Подбираем красивые формулировки...';
+      btn.innerHTML = '⏳ Создаём красивые фразы...';
 
       try {
         const res = await fetch('/api/generate', {
@@ -507,13 +495,14 @@ HTML_PAGE = """
         list.innerHTML = '';
         data.variants.forEach(function(variant) {
           const card = document.createElement('div');
-          card.className = 'glass rounded-2xl p-4 text-sm text-slate-100 border border-cyan-400/30 hover:border-purple-400 cursor-pointer transition active:scale-[0.98] flex justify-between items-start gap-3';
-          card.innerHTML = '<span>' + variant + '</span><span class="text-xs text-cyan-300 shrink-0">📋</span>';
+          card.className = 'glass rounded-3xl p-4 text-sm text-slate-100 border border-cyan-400/35 hover:border-purple-400 cursor-pointer transition active:scale-[0.98] flex flex-col items-center text-center gap-2';
+          card.innerHTML = '<span class="leading-relaxed">' + variant + '</span><span class="text-[11px] font-semibold text-cyan-300">📋 Нажмите, чтобы скопировать</span>';
           card.onclick = function() {
             navigator.clipboard.writeText(variant);
-            card.querySelector('span:last-child').textContent = '✅';
+            const hint = card.querySelector('span:last-child');
+            hint.textContent = '✅ Скопировано!';
             setTimeout(function() {
-              card.querySelector('span:last-child').textContent = '📋';
+              hint.textContent = '📋 Нажмите, чтобы скопировать';
             }, 1500);
           };
           list.appendChild(card);
@@ -535,7 +524,6 @@ HTML_PAGE = """
 """
 
 
-# --- API ЭНДПОИНТЫ ---
 @app.api_route("/", methods=["GET", "HEAD"])
 async def serve_frontend():
     return HTMLResponse(content=HTML_PAGE)
@@ -560,8 +548,8 @@ async def create_stars_invoice(req: InvoiceRequest):
         raise HTTPException(status_code=500, detail="Бот не настроен (нет BOT_TOKEN)")
     try:
         invoice_link = await bot.create_invoice_link(
-            title="SpeechFlow AI — Подписка на 30 дней",
-            description="Безлимитная генерация красивой речи для конференций, совещаний и общения на 1 месяц.",
+            title="Мастер Речи — Подписка на 30 дней",
+            description="Оформить подписку на 30 дней за 59 звёзд для генерации красивой речи.",
             payload=f"sub_30d_{req.user_id}",
             currency="XTR",
             prices=[LabeledPrice(label="Подписка на 30 дней", amount=STARS_PRICE)],
@@ -605,28 +593,47 @@ async def generate_phrases(req: GenerateRequest):
             ],
             temperature=0.8,
         )
-        raw_text = response.choices[0].message.content or ""
-        variants = [v.strip() for v in raw_text.split("|||") if v.strip()]
+
+        # Безопасное извлечение текста (защита от str object has no attribute choices)
+        raw_text = ""
+        if isinstance(response, str):
+            try:
+                parsed = json.loads(response)
+                raw_text = parsed.get("choices", [{}]).get("message", {}).get("content", response)
+            except Exception:
+                raw_text = response
+        elif isinstance(response, dict):
+            raw_text = response.get("choices", [{}]).get("message", {}).get("content", "")
+        elif hasattr(response, "choices") and response.choices:
+            raw_text = response.choices.message.content or ""
+
+        if "|||" in raw_text:
+            variants = [v.strip() for v in raw_text.split("|||") if v.strip()]
+        else:
+            variants = [v.strip(" -•1234.") for v in raw_text.split("\n") if v.strip()]
+
+        if not variants:
+            raise ValueError("Нейросеть вернула пустой ответ")
+
         return {"variants": variants[:4]}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации: {str(e)}")
 
 
-# --- ОБРАБОТЧИКИ БОТА И ОПЛАТЫ TELEGRAM STARS ---
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✨ Открыть SpeechFlow AI",
+                    text="✨ Открыть Мастер Речи",
                     web_app=WebAppInfo(url=WEBAPP_URL),
                 )
             ]
         ]
     )
     await message.answer(
-        "Привет! Нажми кнопку ниже, чтобы открыть SpeechFlow AI и превращать обычные фразы в красивую речь.",
+        "Привет! Нажми кнопку ниже, чтобы открыть Мастер Речи и превращать обычные фразы в красивые формулировки.",
         reply_markup=kb,
     )
 
@@ -660,4 +667,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
