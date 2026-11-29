@@ -1,9 +1,10 @@
 import asyncio
-import json
 import os
+import re
 from datetime import datetime, timedelta
 from typing import Dict
 
+import httpx
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.filters import CommandStart
 from aiogram.types import (
@@ -16,10 +17,9 @@ from aiogram.types import (
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
-from openai import AsyncOpenAI
 from pydantic import BaseModel
 
-# --- НАСТРОЙКИ (ключи хранятся в Environment на Render) ---
+# --- НАСТРОЙКИ ---
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "")
 HF_TOKEN = os.getenv("HF_TOKEN", "")
@@ -32,11 +32,6 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
-)
-
-ai_client = AsyncOpenAI(
-    api_key=HF_TOKEN or "placeholder",
-    base_url="https://huggingface.co",
 )
 
 users_db: Dict[int, dict] = {}
@@ -102,238 +97,256 @@ HTML_PAGE = """
   <style>
     * {
       box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
     }
-    body {
-      background: radial-gradient(circle at top, #083344 0%, #0b1120 48%, #1e1b4b 100%);
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: #071324;
       color: #f8fafc;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       min-height: 100vh;
+    }
+    body {
+      padding: 14px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+    .app-shell {
+      width: 100%;
+      max-width: 420px;
+      background: linear-gradient(180deg, #0b2239 0%, #101b3d 50%, #1c1642 100%);
+      border: 1.5px solid rgba(34, 211, 238, 0.28);
+      border-radius: 44px;
+      padding: 20px 18px 28px 18px;
       text-align: center;
     }
-    .glass {
-      background: rgba(15, 23, 42, 0.78);
-      backdrop-filter: blur(18px);
-      border: 1px solid rgba(56, 189, 248, 0.3);
-      box-shadow: 0 12px 32px rgba(8, 145, 178, 0.14);
+    .card-box {
+      background: rgba(11, 28, 52, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 36px;
+      padding: 20px 16px;
     }
-    .brand-gradient {
-      background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 50%, #8b5cf6 100%);
+    .flat-btn {
+      border: none;
+      border-radius: 9999px;
+      background: linear-gradient(90deg, #0891b2 0%, #2563eb 52%, #7c3aed 100%);
+      color: #ffffff;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
     }
-    .brand-text {
-      background: linear-gradient(90deg, #22d3ee, #60a5fa, #c084fc);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+    .flat-btn:active {
+      opacity: 0.85;
     }
-    .dark-field {
-      background: linear-gradient(145deg, rgba(12, 24, 48, 0.95), rgba(28, 22, 64, 0.95)) !important;
-      color: #f0f9ff !important;
-      border: 1.5px solid rgba(56, 189, 248, 0.38);
+    .flat-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .secondary-pill {
+      border-radius: 9999px;
+      background: #0d2b45;
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      color: #bae6fd;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .teal-input {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      background-color: #0b2942 !important;
+      color: #e0f2fe !important;
+      border: 1.5px solid #0e7490;
+      border-radius: 32px;
+      padding: 14px 18px;
+      font-size: 14px;
+      line-height: 1.45;
       text-align: center;
-      transition: all 0.25s ease;
-    }
-    .dark-field::placeholder {
-      color: rgba(148, 163, 184, 0.65);
-      text-align: center;
-    }
-    .dark-field:focus {
       outline: none;
+    }
+    .teal-input::placeholder {
+      color: #7dd3fc;
+      opacity: 0.65;
+      text-align: center;
+    }
+    .teal-input:focus {
       border-color: #22d3ee;
-      box-shadow: 0 0 22px rgba(34, 211, 238, 0.3);
-    }
-    .pill-btn {
-      border-radius: 9999px !important;
-      transition: transform 0.15s ease, box-shadow 0.2s ease;
-    }
-    .pill-btn:active {
-      transform: scale(0.96);
+      background-color: #0e3250 !important;
     }
     .arrow-icon {
       display: inline-block;
-      font-size: 38px;
+      font-size: 36px;
       line-height: 1;
       font-weight: 800;
       color: #22d3ee;
-      transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-      transform: rotate(0deg);
+      transition: transform 0.28s ease;
     }
     .arrow-icon.rotated {
       transform: rotate(180deg);
     }
-    .style-card {
-      background: linear-gradient(135deg, rgba(6, 182, 212, 0.15), rgba(139, 92, 246, 0.2));
-      border: 1px solid rgba(96, 165, 250, 0.35);
+    .style-option {
+      width: 100%;
       border-radius: 9999px;
-      transition: all 0.2s ease;
+      background-color: #0d2c4a;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      padding: 12px 16px;
+      color: #ffffff;
+      text-align: center;
+      cursor: pointer;
     }
-    .style-card:active {
-      background: linear-gradient(135deg, rgba(6, 182, 212, 0.4), rgba(139, 92, 246, 0.5));
+    .style-option:active {
+      background-color: #153e66;
       border-color: #22d3ee;
     }
-    .result-card {
+    .answer-bubble {
       position: relative;
-      background: linear-gradient(145deg, rgba(14, 30, 58, 0.94), rgba(34, 24, 74, 0.94));
-      border: 1.5px solid rgba(34, 211, 238, 0.4);
-      border-radius: 28px;
-      padding: 22px 38px 20px 24px;
+      background-color: #0d2b47;
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      border-radius: 30px;
+      padding: 20px 36px 18px 22px;
       text-align: center;
-      color: #ffffff;
-      box-shadow: 0 8px 24px rgba(6, 182, 212, 0.15);
+      color: #f0f9ff;
+      font-size: 14px;
+      line-height: 1.5;
+      word-break: break-word;
     }
-    .copy-corner-btn {
+    .copy-mini-btn {
       position: absolute;
       top: 10px;
       right: 12px;
-      width: 30px;
-      height: 30px;
+      width: 26px;
+      height: 26px;
       border-radius: 9999px;
-      background: rgba(6, 182, 212, 0.2);
+      background-color: #133c63;
       border: 1px solid rgba(34, 211, 238, 0.45);
+      color: #67e8f9;
+      font-size: 12px;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 13px;
       cursor: pointer;
-    }
-    .hidden-screen {
-      display: none !important;
     }
   </style>
 </head>
-<body class="p-4 pb-12 max-w-md mx-auto text-center">
 
-  <!-- Верхняя панель -->
-  <header class="glass rounded-[32px] p-4 mb-6 flex flex-col items-center gap-2.5">
-    <div class="w-full flex items-center justify-between gap-2">
-      <button id="navSubBtn" type="button" onclick="openPaywallPage()"
-        class="pill-btn px-4 py-2 text-xs font-bold bg-gradient-to-r from-cyan-950 to-purple-950 border border-cyan-400/45 text-cyan-200">
-        💎 Подписка
-      </button>
-      <div id="subBadge" class="px-4 py-2 rounded-full text-xs font-bold bg-slate-900/95 border border-purple-400/45 text-cyan-300">
-        Проверка...
-      </div>
-    </div>
-    <div class="pt-1 text-center">
-      <h1 class="text-2xl font-extrabold brand-text tracking-tight">Мастер Речи</h1>
-      <p class="text-xs text-cyan-200/75 mt-0.5">Искусство красивых формулировок</p>
-    </div>
-  </header>
 
-  <!-- СТРАНИЦА 1: ОПЛАТА ПОДПИСКИ (59 STARS) И КОД ДОСТУПА -->
-  <main id="paywallScreen" class="space-y-5">
-    <div class="glass rounded-[34px] p-6 text-center space-y-4">
-      <div class="w-16 h-16 mx-auto rounded-full brand-gradient flex items-center justify-center text-3xl shadow-lg shadow-cyan-500/30">
-        ⭐
-      </div>
-      <h2 class="text-xl font-bold text-white">Подписка на Мастер Речи</h2>
-      <p class="text-sm text-slate-300 leading-relaxed">
-        Превращайте обычные фразы в статусные, мягкие или яркие формулировки для конференций и важных встреч.
-      </p>
+<body>
+  <div class="app-shell">
 
-      <div class="p-4 rounded-full bg-gradient-to-r from-cyan-950/85 via-blue-950/85 to-purple-950/85 border border-cyan-400/40">
-        <div class="text-[11px] uppercase tracking-widest text-cyan-300 font-bold">Доступ на 30 дней</div>
-        <div class="text-3xl font-extrabold text-white mt-0.5">59 ⭐ <span class="text-xs font-normal text-slate-300">/ месяц</span></div>
-      </div>
-
-      <button id="payStarsBtn" type="button" onclick="payWithStars()"
-        class="pill-btn w-full py-4 brand-gradient font-bold text-white shadow-lg shadow-blue-500/35">
-        Оформить за 59 звёзд
-      </button>
-
-      <button id="backToAppBtn" type="button" onclick="openAppPage()"
-        class="hidden-screen pill-btn w-full py-3 bg-slate-900/90 border border-cyan-500/40 text-xs font-bold text-cyan-300">
-        ← Вернуться к созданию фраз
-      </button>
-    </div>
-
-    <!-- Ввод кода админа -->
-    <div class="glass rounded-[34px] p-5 space-y-3 text-center">
-      <label class="block text-xs font-bold text-purple-300 uppercase tracking-widest">Есть код доступа?</label>
-      <input id="promoInput" type="text" placeholder="Введите секретный код..."
-        class="dark-field w-full rounded-full px-5 py-3.5 text-sm" />
-      <button id="promoBtn" type="button" onclick="activatePromo()"
-        class="pill-btn w-full py-3.5 bg-gradient-to-r from-blue-600 to-purple-600 text-sm font-bold text-white shadow-md shadow-purple-500/30">
-        Войти по коду
-      </button>
-      <p id="promoMsg" class="text-xs text-rose-400 hidden-screen"></p>
-    </div>
-  </main>
-
-  <!-- СТРАНИЦА 2: ГЕНЕРАТОР РЕЧИ -->
-     <!-- Выбор стиля речи: сначала большая стрелка ^, затем выбранный вид -->
-    <div class="glass rounded-[34px] p-5 space-y-3 text-center">
-      <div class="text-xs font-bold uppercase tracking-widest text-cyan-300">Вид речи</div>
-
-      <button type="button" id="dropdownToggle" onclick="toggleStyleMenu()"
-        class="pill-btn w-full py-3.5 px-6 bg-gradient-to-r from-cyan-950/90 via-blue-950/90 to-purple-950/90 border border-cyan-400/50 flex flex-col items-center justify-center shadow-lg">
-        <span id="dropdownArrow" class="arrow-icon">^</span>
-        <div id="selectedBadge" class="hidden-screen flex items-center justify-center gap-2 mt-1">
-          <span id="selectedStyleIcon" class="text-xl">🎙️</span>
-          <span id="selectedStyleTitle" class="text-sm font-bold text-white">На совещании</span>
+    <!-- Верхняя шапка -->
+    <header class="mb-5">
+      <div class="flex items-center justify-between gap-2 mb-3">
+        <button id="navSubBtn" type="button" onclick="showPage('paywall')"
+          class="secondary-pill px-4 py-2 text-xs">
+          💎 Подписка
+        </button>
+        <div id="subBadge" class="secondary-pill px-4 py-2 text-xs">
+          Загрузка...
         </div>
-      </button>
+      </div>
+      <h1 class="text-2xl font-extrabold text-cyan-300 m-0">Мастер Речи</h1>
+      <p class="text-xs text-sky-200/75 mt-1 mb-0">Красивые формулировки для важных встреч</p>
+    </header>
 
-      <!-- Раскрывающийся список с круглыми кнопками -->
-      <div id="styleMenu" class="hidden-screen pt-2 space-y-2.5">
-        <button type="button" onclick="chooseStyle('meeting', '🎙️', 'На совещании')"
-          class="style-card w-full py-3 px-5 flex flex-col items-center justify-center text-center">
-          <div class="flex items-center justify-center gap-2">
-            <span class="text-xl">🎙️</span>
-            <span class="text-sm font-bold text-white">На совещании</span>
-          </div>
-          <div class="text-[11px] text-cyan-200/80 mt-0.5">Деловой и статусный</div>
+    <!-- СТРАНИЦА 1: ОПЛАТА И КОД ДОСТУПА -->
+    <section id="paywallPage" style="display: none;" class="space-y-4">
+      <div class="card-box space-y-4">
+        <div class="w-14 h-14 mx-auto rounded-full bg-cyan-900/80 border border-cyan-400/40 flex items-center justify-center text-2xl">
+          ⭐
+        </div>
+        <h2 class="text-lg font-bold text-white m-0">Подписка на месяц</h2>
+        <p class="text-xs text-sky-100/80 leading-relaxed m-0">
+          Оформите доступ на 30 дней, чтобы создавать красивые фразы для конференций, совещаний и общения.
+        </p>
+
+        <div class="rounded-full bg-cyan-950/90 border border-cyan-500/35 py-3 px-5">
+          <div class="text-[11px] uppercase tracking-wider text-cyan-300 font-semibold">Тариф 30 дней</div>
+          <div class="text-2xl font-extrabold text-white mt-0.5">59 ⭐</div>
+        </div>
+
+        <button id="payStarsBtn" type="button" onclick="payWithStars()" class="flat-btn py-3.5 text-sm">
+          Оформить за 59 звёзд
         </button>
 
-        <button type="button" onclick="chooseStyle('gentle', '🌸', 'Ласковый')"
-          class="style-card w-full py-3 px-5 flex flex-col items-center justify-center text-center">
-          <div class="flex items-center justify-center gap-2">
-            <span class="text-xl">🌸</span>
-            <span class="text-sm font-bold text-white">Ласковый</span>
-          </div>
-          <div class="text-[11px] text-cyan-200/80 mt-0.5">Мягкий и тёплый</div>
-        </button>
-
-        <button type="button" onclick="chooseStyle('adult', '👔', 'Взрослый')"
-          class="style-card w-full py-3 px-5 flex flex-col items-center justify-center text-center">
-          <div class="flex items-center justify-center gap-2">
-            <span class="text-xl">👔</span>
-            <span class="text-sm font-bold text-white">Взрослый</span>
-          </div>
-          <div class="text-[11px] text-cyan-200/80 mt-0.5">Уверенный и зрелый</div>
-        </button>
-
-        <button type="button" onclick="chooseStyle('rude', '⚡', 'Грубый')"
-          class="style-card w-full py-3 px-5 flex flex-col items-center justify-center text-center">
-          <div class="flex items-center justify-center gap-2">
-            <span class="text-xl">⚡</span>
-            <span class="text-sm font-bold text-white">Грубый</span>
-          </div>
-          <div class="text-[11px] text-cyan-200/80 mt-0.5">Жёсткий и дерзкий</div>
+        <button id="backToAppBtn" type="button" onclick="showPage('app')"
+          style="display: none;"
+          class="secondary-pill w-full py-3 text-xs">
+          ← Вернуться к генератору
         </button>
       </div>
-    </div>
 
-<!-- Поле ввода текста -->
-    <div class="glass rounded-[34px] p-5 space-y-4 text-center">
-      <label class="block text-xs font-bold uppercase tracking-widest text-purple-300">
-        Ваша обычная фраза
-      </label>
-      <textarea id="phraseInput" rows="3" placeholder="Например: Привет, давайте быстрее начнём..."
-        class="dark-field w-full rounded-[28px] p-4 text-sm resize-none"></textarea>
+      <div class="card-box space-y-3">
+        <div class="text-xs font-bold uppercase tracking-wider text-purple-300">Есть код доступа?</div>
+        <input id="promoInput" type="text" placeholder="Введите код..." class="teal-input" />
+        <button id="promoBtn" type="button" onclick="activatePromo()" class="flat-btn py-3.5 text-sm">
+          Войти по коду
+        </button>
+        <p id="promoMsg" style="display: none;" class="text-xs text-rose-400 m-0"></p>
+      </div>
+    </section>
 
-      <button type="button" id="generateBtn" onclick="generateSpeech()"
-        class="pill-btn w-full py-4 brand-gradient font-bold text-white shadow-lg shadow-purple-600/35 flex items-center justify-center gap-2">
-        <span>✨ Сделать красиво</span>
-      </button>
-    </div>
+    <!-- СТРАНИЦА 2: ГЕНЕРАТОР РЕЧИ -->
+    <section id="appPage" style="display: none;" class="space-y-4">
 
-    <!-- Готовые варианты -->
-    <div id="resultsContainer" class="space-y-3 hidden-screen text-center">
-      <h3 class="text-xs font-bold uppercase tracking-widest text-cyan-300">
-        Готовые варианты
-      </h3>
-      <div id="variantsList" class="space-y-3"></div>
-    </div>
-  </main>
+      <!-- Выбор вида речи со стрелкой ^ -->
+      <div class="card-box space-y-3">
+        <div class="text-xs font-bold uppercase tracking-wider text-cyan-300">Вид речи</div>
+
+        <button type="button" id="dropdownToggle" onclick="toggleStyleMenu()"
+          class="secondary-pill w-full py-3 px-5 flex flex-col items-center justify-center">
+          <span id="dropdownArrow" class="arrow-icon">^</span>
+          <div id="selectedBadge" style="display: none;" class="flex items-center justify-center gap-2 mt-1">
+            <span id="selectedStyleIcon" class="text-lg">🎙️</span>
+            <span id="selectedStyleTitle" class="text-sm font-bold text-white">На совещании</span>
+          </div>
+        </button>
+
+        <div id="styleMenu" style="display: none;" class="space-y-2 pt-1">
+          <button type="button" onclick="chooseStyle('meeting', '🎙️', 'На совещании')" class="style-option">
+            <div class="text-sm font-bold">🎙️ На совещании</div>
+            <div class="text-[11px] text-cyan-200/80 mt-0.5">Деловой и статусный</div>
+          </button>
+
+          <button type="button" onclick="chooseStyle('gentle', '🌸', 'Ласковый')" class="style-option">
+            <div class="text-sm font-bold">🌸 Ласковый</div>
+            <div class="text-[11px] text-cyan-200/80 mt-0.5">Мягкий и тёплый</div>
+          </button>
+
+          <button type="button" onclick="chooseStyle('adult', '👔', 'Взрослый')" class="style-option">
+            <div class="text-sm font-bold">👔 Взрослый</div>
+            <div class="text-[11px] text-cyan-200/80 mt-0.5">Уверенный и зрелый</div>
+          </button>
+
+          <button type="button" onclick="chooseStyle('rude', '⚡', 'Грубый')" class="style-option">
+            <div class="text-sm font-bold">⚡ Грубый</div>
+            <div class="text-[11px] text-cyan-200/80 mt-0.5">Жёсткий и дерзкий</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Поле ввода фразы -->
+      <div class="card-box space-y-3">
+        <div class="text-xs font-bold uppercase tracking-wider text-purple-300">Ваша фраза</div>
+        <textarea id="phraseInput" rows="3" placeholder="Напишите фразу здесь..." class="teal-input resize-none"></textarea>
+
+        <button type="button" id="generateBtn" onclick="generateSpeech()" class="flat-btn py-3.5 text-sm">
+          ✨ Сделать красиво
+        </button>
+      </div>
+
+      <!-- Готовые варианты -->
+      <div id="resultsContainer" style="display: none;" class="space-y-2.5">
+        <div class="text-xs font-bold uppercase tracking-wider text-cyan-300">Готовые варианты</div>
+        <div id="variantsList" class="space-y-2.5"></div>
+      </div>
+
+    </section>
+  </div>
 
   <script>
     const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
@@ -358,23 +371,19 @@ HTML_PAGE = """
       return n + ' дней';
     }
 
-    function openPaywallPage() {
-      document.getElementById('appScreen').classList.add('hidden-screen');
-      document.getElementById('paywallScreen').classList.remove('hidden-screen');
-      if (hasAccess) {
-        document.getElementById('backToAppBtn').classList.remove('hidden-screen');
-      } else {
-        document.getElementById('backToAppBtn').classList.add('hidden-screen');
-      }
-    }
+    function showPage(pageName) {
+      const paywall = document.getElementById('paywallPage');
+      const app = document.getElementById('appPage');
+      const backBtn = document.getElementById('backToAppBtn');
 
-    function openAppPage() {
-      if (!hasAccess) {
-        openPaywallPage();
-        return;
+      if (pageName === 'app' && hasAccess) {
+        paywall.style.display = 'none';
+        app.style.display = 'block';
+      } else {
+        app.style.display = 'none';
+        paywall.style.display = 'block';
+        backBtn.style.display = hasAccess ? 'block' : 'none';
       }
-      document.getElementById('paywallScreen').classList.add('hidden-screen');
-      document.getElementById('appScreen').classList.remove('hidden-screen');
     }
 
     function toggleStyleMenu() {
@@ -382,10 +391,10 @@ HTML_PAGE = """
       const menu = document.getElementById('styleMenu');
       const arrow = document.getElementById('dropdownArrow');
       if (isMenuOpen) {
-        menu.classList.remove('hidden-screen');
+        menu.style.display = 'block';
         arrow.classList.add('rotated');
       } else {
-        menu.classList.add('hidden-screen');
+        menu.style.display = 'none';
         arrow.classList.remove('rotated');
       }
     }
@@ -394,10 +403,10 @@ HTML_PAGE = """
       currentStyle = styleKey;
       document.getElementById('selectedStyleIcon').textContent = icon;
       document.getElementById('selectedStyleTitle').textContent = title;
-      document.getElementById('selectedBadge').classList.remove('hidden-screen');
+      document.getElementById('selectedBadge').style.display = 'flex';
 
       isMenuOpen = false;
-      document.getElementById('styleMenu').classList.add('hidden-screen');
+      document.getElementById('styleMenu').style.display = 'none';
       document.getElementById('dropdownArrow').classList.remove('rotated');
     }
 
@@ -421,17 +430,14 @@ HTML_PAGE = """
 
       if (hasAccess) {
         if (status.is_admin) {
-          badge.innerHTML = '👑 Админ • Безлимит';
-          badge.className = 'px-4 py-2 rounded-full text-xs font-bold bg-purple-950/95 border border-purple-400/50 text-purple-200';
+          badge.textContent = '👑 Админ • Безлимит';
         } else {
-          badge.innerHTML = '⏳ Осталось: ' + pluralDays(status.days_left);
-          badge.className = 'px-4 py-2 rounded-full text-xs font-bold bg-cyan-950/95 border border-cyan-400/45 text-cyan-300';
+          badge.textContent = '⏳ Осталось: ' + pluralDays(status.days_left);
         }
-        openAppPage();
+        showPage('app');
       } else {
-        badge.innerHTML = '🔒 Нет подписки';
-        badge.className = 'px-4 py-2 rounded-full text-xs font-bold bg-slate-900 border border-rose-500/45 text-rose-300';
-        openPaywallPage();
+        badge.textContent = '🔒 Нет подписки';
+        showPage('paywall');
       }
     }
 
@@ -443,7 +449,7 @@ HTML_PAGE = """
 
       if (!code) {
         msg.textContent = 'Введите код доступа';
-        msg.classList.remove('hidden-screen');
+        msg.style.display = 'block';
         return;
       }
 
@@ -459,16 +465,16 @@ HTML_PAGE = """
         const data = await res.json();
 
         if (res.ok) {
-          msg.classList.add('hidden-screen');
+          msg.style.display = 'none';
           input.value = '';
           await loadStatus();
         } else {
           msg.textContent = data.detail || 'Неверный код';
-          msg.classList.remove('hidden-screen');
+          msg.style.display = 'block';
         }
       } catch (e) {
         msg.textContent = 'Ошибка соединения';
-        msg.classList.remove('hidden-screen');
+        msg.style.display = 'block';
       } finally {
         btn.disabled = false;
         btn.textContent = 'Войти по коду';
@@ -505,33 +511,33 @@ HTML_PAGE = """
           window.location.href = data.invoice_link;
         }
       } catch (e) {
-        alert('Ошибка при запуске оплаты: ' + e.message);
+        alert('Ошибка оплаты: ' + e.message);
       } finally {
         btn.disabled = false;
         btn.textContent = 'Оформить за 59 звёзд';
       }
     }
 
-    function copyOnlyText(textToCopy, btnEl) {
+    function copyCleanText(text, btnEl) {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(textToCopy);
+        navigator.clipboard.writeText(text);
       } else {
-        const tmp = document.createElement('textarea');
-        tmp.value = textToCopy;
-        document.body.appendChild(tmp);
-        tmp.select();
+        const area = document.createElement('textarea');
+        area.value = text;
+        document.body.appendChild(area);
+        area.select();
         document.execCommand('copy');
-        document.body.removeChild(tmp);
+        document.body.removeChild(area);
       }
-      btnEl.textContent = '✅';
+      btnEl.textContent = '✓';
       setTimeout(function() {
-        btnEl.textContent = '📋';
+        btnEl.textContent = '⧉';
       }, 1500);
     }
 
     async function generateSpeech() {
       if (!hasAccess) {
-        openPaywallPage();
+        showPage('paywall');
         return;
       }
 
@@ -540,7 +546,7 @@ HTML_PAGE = """
 
       const btn = document.getElementById('generateBtn');
       btn.disabled = true;
-      btn.innerHTML = '⏳ Создаём красивые фразы...';
+      btn.textContent = '⏳ Подбираем фразы...';
 
       try {
         const res = await fetch('/api/generate', {
@@ -559,38 +565,35 @@ HTML_PAGE = """
         const list = document.getElementById('variantsList');
         list.innerHTML = '';
 
-        data.variants.forEach(function(variant) {
-          const cleanPhrase = String(variant).trim();
-          if (!cleanPhrase) return;
+        data.variants.forEach(function(item) {
+          const phrase = String(item).trim();
+          if (!phrase) return;
 
           const card = document.createElement('div');
-          card.className = 'result-card';
+          card.className = 'answer-bubble';
 
-          const textDiv = document.createElement('div');
-          textDiv.className = 'text-sm font-medium text-white leading-relaxed text-center';
-          textDiv.textContent = cleanPhrase;
+          const textSpan = document.createElement('div');
+          textSpan.textContent = phrase;
 
           const copyBtn = document.createElement('button');
           copyBtn.type = 'button';
-          copyBtn.className = 'copy-corner-btn';
-          copyBtn.title = 'Скопировать';
-          copyBtn.textContent = '📋';
-          copyBtn.onclick = function(e) {
-            e.stopPropagation();
-            copyOnlyText(cleanPhrase, copyBtn);
+          copyBtn.className = 'copy-mini-btn';
+          copyBtn.textContent = '⧉';
+          copyBtn.onclick = function() {
+            copyCleanText(phrase, copyBtn);
           };
 
-          card.appendChild(textDiv);
+          card.appendChild(textSpan);
           card.appendChild(copyBtn);
           list.appendChild(card);
         });
 
-        document.getElementById('resultsContainer').classList.remove('hidden-screen');
+        document.getElementById('resultsContainer').style.display = 'block';
       } catch (e) {
         alert('Ошибка соединения с сервером');
       } finally {
         btn.disabled = false;
-        btn.innerHTML = '✨ Сделать красиво';
+        btn.textContent = '✨ Сделать красиво';
       }
     }
 
@@ -626,7 +629,7 @@ async def create_stars_invoice(req: InvoiceRequest):
     try:
         invoice_link = await bot.create_invoice_link(
             title="Мастер Речи — Подписка на 30 дней",
-            description="Оформить подписку на 30 дней за 59 звёзд для генерации красивой речи.",
+            description="Подписка на 30 дней за 59 звёзд для генерации красивой речи.",
             payload=f"sub_30d_{req.user_id}",
             currency="XTR",
             prices=[LabeledPrice(label="Подписка на 30 дней", amount=STARS_PRICE)],
@@ -655,43 +658,49 @@ async def generate_phrases(req: GenerateRequest):
     chosen_style = style_prompts.get(req.style, style_prompts["meeting"])
 
     system_prompt = (
-        f"Ты — эксперт по коммуникациям и риторике. Перефразируй фразу пользователя, "
+        f"Ты — эксперт по коммуникациям и риторике. Перефразируй фразу пользователя на русском языке, "
         f"сделав речь красивой и выразительной. Стиль общения: {chosen_style}. "
-        f"Дай ровно 3 разных варианта на русском языке. Верни только список из 3 вариантов, "
-        f"разделённых символом '|||', без нумерации, кавычек и лишних вступлений."
+        f"Дай ровно 3 разных варианта. Верни ТОЛЬКО сами 3 фразы, разделённые символом '|||', "
+        f"без ссылок, без нумерации, без кавычек и без комментариев."
     )
 
     try:
-        response = await ai_client.chat.completions.create(
-            model="Qwen/Qwen2.5-72B-Instruct",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": req.text},
-            ],
-            temperature=0.8,
-        )
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                "https://huggingface.co",
+                headers={
+                    "Authorization": f"Bearer {HF_TOKEN}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": "Qwen/Qwen2.5-72B-Instruct",
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": req.text},
+                    ],
+                    "temperature": 0.8,
+                },
+            )
+            if resp.status_code != 200:
+                raise HTTPException(status_code=500, detail=f"Ошибка модели: {resp.text}")
 
-        raw_text = ""
-        if isinstance(response, str):
-            try:
-                parsed = json.loads(response)
-                raw_text = parsed.get("choices", [{}])[0].get("message", {}).get("content", response)
-            except Exception:
-                raw_text = response
-        elif isinstance(response, dict):
-            raw_text = response.get("choices", [{}])[0].get("message", {}).get("content", "")
-        elif hasattr(response, "choices") and response.choices:
-            raw_text = response.choices[0].message.content or ""
+            data = resp.json()
+            raw_text = data["choices"][0]["message"]["content"]
 
-        if "|||" in raw_text:
-            variants = [v.strip() for v in raw_text.split("|||") if v.strip()]
+        # Удаляем любые случайные ссылки из ответа нейросети
+        clean_text = re.sub(r"https?://\S+", "", raw_text).strip()
+
+        if "|||" in clean_text:
+            variants = [v.strip() for v in clean_text.split("|||") if v.strip()]
         else:
-            variants = [v.strip(" -•1234.") for v in raw_text.split("\n") if v.strip()]
+            variants = [v.strip(" -•1234.") for v in clean_text.split("\n") if v.strip()]
 
         if not variants:
-            raise ValueError("Нейросеть вернула пустой ответ")
+            raise ValueError("Пустой ответ от модели")
 
         return {"variants": variants[:4]}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Ошибка генерации: {str(e)}")
 
