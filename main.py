@@ -1,754 +1,1043 @@
-import asyncio
-import os
-import re
-from datetime import datetime, timedelta
-from typing import Dict
-
-import httpx
-from aiogram import Bot, Dispatcher, F, types
-from aiogram.filters import CommandStart
-from aiogram.types import (
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    LabeledPrice,
-    PreCheckoutQuery,
-    WebAppInfo,
-)
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
-
-# --- НАСТРОЙКИ ---
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-WEBAPP_URL = os.getenv("WEBAPP_URL", "")
-HF_TOKEN = os.getenv("HF_TOKEN", "")
-ADMIN_CODE = "5tipo_-AdmiN"
-STARS_PRICE = 59
-
-app = FastAPI()
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-users_db: Dict[int, dict] = {}
-bot = Bot(token=BOT_TOKEN) if BOT_TOKEN else None
-dp = Dispatcher()
-
-
-class StatusRequest(BaseModel):
-    user_id: int
-
-
-class PromoRequest(BaseModel):
-    user_id: int
-    code: str
-
-
-class InvoiceRequest(BaseModel):
-    user_id: int
-
-
-class GenerateRequest(BaseModel):
-    user_id: int
-    text: str
-    style: str
-
-
-def get_user_subscription(user_id: int) -> dict:
-    user = users_db.get(user_id)
-    now = datetime.now()
-    if not user:
-        return {"active": False, "days_left": 0, "is_admin": False}
-
-    if user.get("is_admin"):
-        return {"active": True, "days_left": 9999, "is_admin": True}
-
-    expires_at = user.get("expires_at")
-    if expires_at and expires_at > now:
-        days_left = (expires_at - now).days + 1
-        return {"active": True, "days_left": days_left, "is_admin": False}
-
-    return {"active": False, "days_left": 0, "is_admin": False}
-
-
-def grant_monthly_subscription(user_id: int):
-    now = datetime.now()
-    current = users_db.get(user_id)
-    if current and current.get("expires_at") and current["expires_at"] > now:
-        new_expiry = current["expires_at"] + timedelta(days=30)
-    else:
-        new_expiry = now + timedelta(days=30)
-    users_db[user_id] = {"is_admin": False, "expires_at": new_expiry}
-
-
-HTML_PAGE = """
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Мастер Речи</title>
-  <script src="https://telegram.org"></script>
-  <script src="https://tailwindcss.com"></script>
-  <style>
-    * {
-      box-sizing: border-box;
-      -webkit-tap-highlight-color: transparent;
-    }
-    html, body {
-      margin: 0;
-      padding: 0;
-      background-color: #071324;
-      color: #f8fafc;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      min-height: 100vh;
-    }
-    body {
-      padding: 14px;
-      display: flex;
-      justify-content: center;
-      align-items: flex-start;
-    }
-    .app-shell {
-      width: 100%;
-      max-width: 420px;
-      background: linear-gradient(180deg, #0b2239 0%, #101b3d 50%, #1c1642 100%);
-      border: 1.5px solid rgba(34, 211, 238, 0.28);
-      border-radius: 44px;
-      padding: 20px 18px 28px 18px;
-      text-align: center;
-    }
-    .card-box {
-      background: rgba(11, 28, 52, 0.85);
-      border: 1px solid rgba(56, 189, 248, 0.25);
-      border-radius: 36px;
-      padding: 20px 16px;
-    }
-    .flat-btn {
-      border: none;
-      border-radius: 9999px;
-      background: linear-gradient(90deg, #0891b2 0%, #2563eb 52%, #7c3aed 100%);
-      color: #ffffff;
-      font-weight: 700;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 100%;
-    }
-    .flat-btn:active {
-      opacity: 0.85;
-    }
-    .flat-btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-    .secondary-pill {
-      border-radius: 9999px;
-      background: #0d2b45;
-      border: 1px solid rgba(34, 211, 238, 0.35);
-      color: #bae6fd;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .teal-input {
-      -webkit-appearance: none;
-      appearance: none;
-      width: 100%;
-      background-color: #0b2942 !important;
-      color: #e0f2fe !important;
-      border: 1.5px solid #0e7490;
-      border-radius: 32px;
-      padding: 14px 18px;
-      font-size: 14px;
-      line-height: 1.45;
-      text-align: center;
-      outline: none;
-    }
-    .teal-input::placeholder {
-      color: #7dd3fc;
-      opacity: 0.65;
-      text-align: center;
-    }
-    .teal-input:focus {
-      border-color: #22d3ee;
-      background-color: #0e3250 !important;
-    }
-    .arrow-icon {
-      display: inline-block;
-      font-size: 36px;
-      line-height: 1;
-      font-weight: 800;
-      color: #22d3ee;
-      transition: transform 0.28s ease;
-    }
-    .arrow-icon.rotated {
-      transform: rotate(180deg);
-    }
-    .style-option {
-      width: 100%;
-      border-radius: 9999px;
-      background-color: #0d2c4a;
-      border: 1px solid rgba(56, 189, 248, 0.3);
-      padding: 12px 16px;
-      color: #ffffff;
-      text-align: center;
-      cursor: pointer;
-    }
-    .style-option:active {
-      background-color: #153e66;
-      border-color: #22d3ee;
-    }
-    .answer-bubble {
-      position: relative;
-      background-color: #0d2b47;
-      border: 1px solid rgba(34, 211, 238, 0.35);
-      border-radius: 30px;
-      padding: 20px 36px 18px 22px;
-      text-align: center;
-      color: #f0f9ff;
-      font-size: 14px;
-      line-height: 1.5;
-      word-break: break-word;
-    }
-    .copy-mini-btn {
-      position: absolute;
-      top: 10px;
-      right: 12px;
-      width: 26px;
-      height: 26px;
-      border-radius: 9999px;
-      background-color: #133c63;
-      border: 1px solid rgba(34, 211, 238, 0.45);
-      color: #67e8f9;
-      font-size: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-    }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Party Pack</title>
+<script src="https://telegram.org"></script>
+<style>
+  :root {
+    --bg: #0f1115;
+    --card: #181b22;
+    --card2: #222631;
+    --text: #f4f4f5;
+    --hint: #9ca3af;
+    --accent: #3b82f6;
+    --grn: #10b981;
+    --red: #ef4444;
+  }
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; user-select: none; }
+  html, body { max-width: 100%; overflow-x: hidden; margin: 0; padding: 14px 14px 82px; background: var(--bg); color: var(--text); }
+  h2, h3 { text-align: center; margin: 0 0 12px; font-weight: 800; }
+  .card { background: var(--card); border-radius: 18px; padding: 14px; margin-bottom: 12px; border: 1px solid #272b36; }
+  .btn { background: linear-gradient(135deg, #3b82f6, #2563eb); color: #fff; border: none; border-radius: 12px; padding: 13px; font-size: 15px; font-weight: 700; width: 100%; cursor: pointer; margin-bottom: 8px; }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn:active:not(:disabled) { transform: scale(0.97); }
+  .btn-sec { background: #272b36; }
+  .btn-red { background: linear-gradient(135deg, #ef4444, #dc2626); }
+  .btn-grn { background: linear-gradient(135deg, #10b981, #059669); }
+  .btn-gold { background: linear-gradient(135deg, #fbbf24, #d97706); color: #000; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .gcard { background: linear-gradient(145deg, #1c2029, #151820); border-radius: 16px; padding: 15px 10px; text-align: center; cursor: pointer; font-weight: 700; font-size: 14px; border: 1px solid #2a2f3d; }
+  .gcard:active { transform: scale(0.96); border-color: var(--accent); }
+  .g-ico { font-size: 26px; display: block; margin-bottom: 5px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-bottom: 12px; }
+  .chip { background: var(--card2); padding: 5px 11px; border-radius: 20px; font-size: 12px; font-weight: 600; border: 1px solid #2e3340; }
+  .hidden { display: none !important; }
+  .box { min-height: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; font-size: 18px; font-weight: 700; border-radius: 16px; padding: 16px; margin-bottom: 10px; background: var(--card); border: 1px solid #272b36; }
+  .track { width: 100%; height: 28px; background: #272b36; border-radius: 14px; position: relative; margin: 16px 0; overflow: hidden; }
+  .mark { position: absolute; top: 0; bottom: 0; width: 6px; background: #fff; left: 50%; transform: translateX(-50%); transition: left 0.1s; }
+  .pgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-width: 260px; margin: 14px auto; }
+  .pad { aspect-ratio: 1; background: #272b36; border-radius: 14px; }
+  .pad.on { background: var(--grn); }
+  .pad.err { background: var(--red); }
+  .mgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; max-width: 300px; margin: 12px auto; }
+  .mcell { aspect-ratio: 1; background: #272b36; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: bold; cursor: pointer; }
+  .mcell.safe { background: #065f46; border: 1px solid #10b981; }
+  .mcell.boom { background: #7f1d1d; border: 1px solid #ef4444; }
+  .stats-row { display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: 700; margin-bottom: 8px; }
+  .prog-bg { width: 100%; height: 9px; background: #272b36; border-radius: 6px; overflow: hidden; margin: 8px 0; }
+  .prog-fill { height: 100%; background: linear-gradient(90deg, #10b981, #34d399); width: 0%; transition: width 0.3s; }
+  .shop-item { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #272b36; }
+  .shop-item:last-child { border-bottom: none; }
+  .top-row { display: flex; justify-content: space-between; align-items: center; padding: 9px 10px; border-radius: 12px; background: var(--card2); margin-bottom: 6px; font-size: 13px; }
+  .ad-box { background: #161920; border: 1px dashed #3f4656; border-radius: 14px; padding: 11px; text-align: center; font-size: 12px; color: var(--hint); margin-top: 12px; cursor: pointer; }
+
+  /* ВСПЛЫВАЮЩАЯ РЕКЛАМА (КАК В МОБИЛЬНЫХ ИГРАХ) */
+  .ad-modal { position: fixed; inset: 0; background: rgba(0,0,0,0.88); z-index: 999; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .ad-modal-card { background: #181b22; border: 1px solid #3f4656; border-radius: 20px; padding: 20px; max-width: 340px; width: 100%; text-align: center; }
+
+  /* КОЛЁСА SVG */
+  .wheel-wrap { position: relative; width: 240px; height: 240px; margin: 10px auto 14px; }
+  .wheel-ptr { position: absolute; top: -12px; left: 50%; transform: translateX(-50%); font-size: 26px; z-index: 5; filter: drop-shadow(0 2px 4px #000); }
+  .wheel-svg { width: 100%; height: 100%; border-radius: 50%; border: 4px solid #3f4656; transition: transform 3.3s cubic-bezier(0.15, 0.85, 0.2, 1); }
+  .wheel-center { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 44px; height: 44px; background: #181b22; border-radius: 50%; border: 3px solid #fff; display: flex; align-items: center; justify-content: center; font-size: 18px; z-index: 4; }
+
+  /* НИЖНЕЕ МЕНЮ */
+  .nav-bar { position: fixed; bottom: 0; left: 0; right: 0; height: 66px; background: #14171f; border-top: 1px solid #262a36; display: grid; grid-template-columns: repeat(4, 1fr); z-index: 100; }
+  .nav-item { display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--hint); font-size: 11px; font-weight: 600; cursor: pointer; gap: 3px; }
+  .nav-item.active { color: #60a5fa; }
+  .nav-ico { font-size: 20px; }
+</style>
 </head>
-
-
 <body>
-  <div class="app-shell">
 
-    <!-- Верхняя шапка -->
-    <header class="mb-5">
-      <div class="flex items-center justify-between gap-2 mb-3">
-        <button id="navSubBtn" type="button" onclick="showPage('paywall')"
-          class="secondary-pill px-4 py-2 text-xs">
-          💎 Подписка
-        </button>
-        <div id="subBadge" class="secondary-pill px-4 py-2 text-xs">
-          Загрузка...
-        </div>
-      </div>
-      <h1 class="text-2xl font-extrabold text-cyan-300 m-0">Мастер Речи</h1>
-      <p class="text-xs text-sky-200/75 mt-1 mb-0">Красивые формулировки для важных встреч</p>
-    </header>
+<div class="bar" id="playersBar">Загрузка...</div>
 
-    <!-- СТРАНИЦА 1: ОПЛАТА И КОД ДОСТУПА -->
-    <section id="paywallPage" style="display: none;" class="space-y-4">
-      <div class="card-box space-y-4">
-        <div class="w-14 h-14 mx-auto rounded-full bg-cyan-900/80 border border-cyan-400/40 flex items-center justify-center text-2xl">
-          ⭐
-        </div>
-        <h2 class="text-lg font-bold text-white m-0">Подписка на месяц</h2>
-        <p class="text-xs text-sky-100/80 leading-relaxed m-0">
-          Оформите доступ на 30 дней, чтобы создавать красивые фразы для конференций, совещаний и общения.
-        </p>
+<!-- ВСПЛЫВАЮЩЕЕ ОКНО РЕКЛАМЫ -->
+<div id="interstitial-ad" class="ad-modal hidden">
+  <div class="ad-modal-card">
+    <div style="font-size:11px; color:var(--hint); text-transform:uppercase; margin-bottom:8px;">Рекламная пауза</div>
+    <div style="font-size:36px; margin-bottom:8px;">📢</div>
+    <div style="font-size:17px; font-weight:800; margin-bottom:6px;">Здесь может быть ваш канал или бот!</div>
+    <div style="font-size:13px; color:var(--hint); margin-bottom:14px;">
+      Живая аудитория игроков каждый день. По вопросам размещения рекламы пиши: <b>@Tipo_Dim</b>
+    </div>
+    <button class="btn" onclick="openAdContact()">Написать @Tipo_Dim</button>
+    <button class="btn btn-gold" style="font-size:13px; padding:10px;" onclick="closeInterstitial(); switchTab('shop');">👑 Убрать рекламу навсегда (VIP)</button>
+    <button id="btn-close-ad" class="btn btn-sec" disabled onclick="closeInterstitial()">Закрыть через 3 с...</button>
+  </div>
+</div>
 
-        <div class="rounded-full bg-cyan-950/90 border border-cyan-500/35 py-3 px-5">
-          <div class="text-[11px] uppercase tracking-wider text-cyan-300 font-semibold">Тариф 30 дней</div>
-          <div class="text-2xl font-extrabold text-white mt-0.5">59 ⭐</div>
-        </div>
+<!-- ВКЛАДКА 1: ИГРЫ -->
+<div id="tab-games">
+  <h3>🎮 Игры</h3>
+  <div class="grid">
+    <div class="gcard" onclick="tryOpenLocal('fanty')"><span class="g-ico">🎡</span>Колесо фантов</div>
+    <div class="gcard" onclick="tryOpenLocal('5sec')"><span class="g-ico">⏱️</span>5 секунд</div>
+    <div class="gcard" onclick="tryOpenLocal('danetki')"><span class="g-ico">🗣️</span>Данетки</div>
+    <div class="gcard" onclick="tryOpenLocal('contact')"><span class="g-ico">🧠</span>Контакт</div>
+    <div class="gcard" onclick="tryOpenLocal('mines')"><span class="g-ico">💣</span>Мины (Сапёр)</div>
+    <div class="gcard" onclick="trySelectGame('nhie')"><span class="g-ico">🙈</span>Было / Не было</div>
+    <div class="gcard" onclick="trySelectGame('reaction')"><span class="g-ico">⚡</span>Реакция</div>
+    <div class="gcard" onclick="trySelectGame('tug')"><span class="g-ico">🪢</span>Канат</div>
+    <div class="gcard" onclick="trySelectGame('timer')"><span class="g-ico">⏳</span>Таймер вслепую</div>
+    <div class="gcard" onclick="trySelectGame('pat')"><span class="g-ico">🟩</span>Паттерн</div>
+  </div>
+  <div class="ad-box ad-slot" onclick="openAdContact()">
+    📢 Реклама • Разместить свой канал или бота: <b>@Tipo_Dim</b>
+  </div>
+</div>
 
-        <button id="payStarsBtn" type="button" onclick="payWithStars()" class="flat-btn py-3.5 text-sm">
-          Оформить за 59 звёзд
-        </button>
+<!-- ВКЛАДКА 2: ТОП -->
+<div id="tab-top" class="hidden">
+  <h3>🏆 ТОП-10 игроков</h3>
+  <div class="card" id="top-list">Загрузка рейтинга...</div>
+</div>
 
-        <button id="backToAppBtn" type="button" onclick="showPage('app')"
-          style="display: none;"
-          class="secondary-pill w-full py-3 text-xs">
-          ← Вернуться к генератору
-        </button>
-      </div>
-
-      <div class="card-box space-y-3">
-        <div class="text-xs font-bold uppercase tracking-wider text-purple-300">Есть код доступа?</div>
-        <input id="promoInput" type="text" placeholder="Введите код..." class="teal-input" />
-        <button id="promoBtn" type="button" onclick="activatePromo()" class="flat-btn py-3.5 text-sm">
-          Войти по коду
-        </button>
-        <p id="promoMsg" style="display: none;" class="text-xs text-rose-400 m-0"></p>
-      </div>
-    </section>
-
-    <!-- СТРАНИЦА 2: ГЕНЕРАТОР РЕЧИ -->
-    <section id="appPage" style="display: none;" class="space-y-4">
-
-      <!-- Выбор вида речи со стрелкой ^ -->
-      <div class="card-box space-y-3">
-        <div class="text-xs font-bold uppercase tracking-wider text-cyan-300">Вид речи</div>
-
-        <button type="button" id="dropdownToggle" onclick="toggleStyleMenu()"
-          class="secondary-pill w-full py-3 px-5 flex flex-col items-center justify-center">
-          <span id="dropdownArrow" class="arrow-icon">^</span>
-          <div id="selectedBadge" style="display: none;" class="flex items-center justify-center gap-2 mt-1">
-            <span id="selectedStyleIcon" class="text-lg">🎙️</span>
-            <span id="selectedStyleTitle" class="text-sm font-bold text-white">На совещании</span>
-          </div>
-        </button>
-
-        <div id="styleMenu" style="display: none;" class="space-y-2 pt-1">
-          <button type="button" onclick="chooseStyle('meeting', '🎙️', 'На совещании')" class="style-option">
-            <div class="text-sm font-bold">🎙️ На совещании</div>
-            <div class="text-[11px] text-cyan-200/80 mt-0.5">Деловой и статусный</div>
-          </button>
-
-          <button type="button" onclick="chooseStyle('gentle', '🌸', 'Ласковый')" class="style-option">
-            <div class="text-sm font-bold">🌸 Ласковый</div>
-            <div class="text-[11px] text-cyan-200/80 mt-0.5">Мягкий и тёплый</div>
-          </button>
-
-          <button type="button" onclick="chooseStyle('adult', '👔', 'Взрослый')" class="style-option">
-            <div class="text-sm font-bold">👔 Взрослый</div>
-            <div class="text-[11px] text-cyan-200/80 mt-0.5">Уверенный и зрелый</div>
-          </button>
-
-          <button type="button" onclick="chooseStyle('rude', '⚡', 'Грубый')" class="style-option">
-            <div class="text-sm font-bold">⚡ Грубый</div>
-            <div class="text-[11px] text-cyan-200/80 mt-0.5">Жёсткий и дерзкий</div>
-          </button>
-        </div>
-      </div>
-
-      <!-- Поле ввода фразы -->
-      <div class="card-box space-y-3">
-        <div class="text-xs font-bold uppercase tracking-wider text-purple-300">Ваша фраза</div>
-        <textarea id="phraseInput" rows="3" placeholder="Напишите фразу здесь..." class="teal-input resize-none"></textarea>
-
-        <button type="button" id="generateBtn" onclick="generateSpeech()" class="flat-btn py-3.5 text-sm">
-          ✨ Сделать красиво
-        </button>
-      </div>
-
-      <!-- Готовые варианты -->
-      <div id="resultsContainer" style="display: none;" class="space-y-2.5">
-        <div class="text-xs font-bold uppercase tracking-wider text-cyan-300">Готовые варианты</div>
-        <div id="variantsList" class="space-y-2.5"></div>
-      </div>
-
-    </section>
+<!-- ВКЛАДКА 3: СТАТУСЫ И БУСТЕРЫ -->
+<div id="tab-shop" class="hidden">
+  <h3>✨ Статусы и Бустеры</h3>
+  <div class="card">
+    <div class="shop-item">
+      <div><b>⚡ 2X Кубки навсегда</b><br><span style="font-size:12px; color:var(--hint);">Двойные кубки во всех играх</span></div>
+      <button id="btn-buy-x2" class="btn btn-gold" style="width:auto; padding:8px 14px; margin:0;" onclick="handleShop('x2')">5 ⭐</button>
+    </div>
+    <div class="shop-item">
+      <div><b>🔥 Огонь</b><br><span style="font-size:12px; color:var(--hint);">Значок огня в чате и ТОПе</span></div>
+      <button id="btn-title-fire" class="btn btn-gold" style="width:auto; padding:8px 14px; margin:0;" onclick="handleShop('fire')">35 ⭐</button>
+    </div>
+    <div class="shop-item">
+      <div><b>💎 Алмаз</b><br><span style="font-size:12px; color:var(--hint);">Алмазный статус в ТОПе</span></div>
+      <button id="btn-title-diamond" class="btn btn-gold" style="width:auto; padding:8px 14px; margin:0;" onclick="handleShop('diamond')">50 ⭐</button>
+    </div>
+    <div class="shop-item">
+      <div><b>👑 VIP + Без рекламы</b><br><span style="font-size:12px; color:var(--hint);">Корона VIP + убирает всю рекламу</span></div>
+      <button id="btn-title-vip" class="btn btn-gold" style="width:auto; padding:8px 14px; margin:0;" onclick="handleShop('vip')">99 ⭐</button>
+    </div>
   </div>
 
-  <script>
-    const tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
-    if (tg) {
-      tg.ready();
-      tg.expand();
-    }
+    <div class="ad-box ad-slot" onclick="openAdContact()">
+    📢 Рекламное место • Разместить свой канал или бота: <b>@Tipo_Dim</b><br>
+    <span style="font-size:11px;">(Отключается с титулом 👑 VIP)</span>
+  </div>
+</div>
 
-    const userId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id)
-      ? tg.initDataUnsafe.user.id
-      : 123456789;
+<!-- ВКЛАДКА 4: ПРОФИЛЬ -->
+<div id="tab-profile" class="hidden">
+  <h3>👤 Мой профиль</h3>
+  <div class="card">
+    <div class="stats-row">
+      <span id="my-nick-display" style="font-size:17px;">👤 Игрок</span>
+      <button class="btn btn-sec" style="width:auto; padding:6px 12px; font-size:12px; margin:0;" onclick="changeNick()">✏️ Сменить ник</button>
+    </div>
+    <div style="font-size:13px; color:var(--hint); margin-bottom:10px;" id="my-status-display">Статус: Обычный</div>
+    <div class="stats-row" style="background:var(--card2); padding:10px; border-radius:12px;">
+      <span id="my-cups">🏆 Кубки: 0</span>
+      <span id="my-streak">🔥 Серия: 1 дн.</span>
+    </div>
+  </div>
 
-    let currentStyle = 'meeting';
-    let hasAccess = false;
-    let isMenuOpen = false;
+  <!-- ЕЖЕДНЕВНАЯ РУЛЕТКА УДАЧИ -->
+  <div class="card" style="text-align:center;">
+    <div style="font-weight:700; font-size:15px; margin-bottom:4px;">🎡 Ежедневная рулетка удачи</div>
+    <div class="wheel-wrap">
+      <div class="wheel-ptr">🔻</div>
+      <div id="daily-wheel-box" class="wheel-svg"></div>
+      <div class="wheel-center">🎁</div>
+    </div>
+    <div id="spin-result" style="font-weight:700; font-size:14px; min-height:20px; margin-bottom:8px; color:#fbbf24;"></div>
+    <button id="btn-spin" class="btn btn-gold" onclick="spinDailyWheel()">Крутить бесплатно!</button>
+  </div>
 
-    function pluralDays(n) {
-      const mod10 = n % 10;
-      const mod100 = n % 100;
-      if (mod10 === 1 && mod100 !== 11) return n + ' день';
-      if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return n + ' дня';
-      return n + ' дней';
-    }
+  <!-- РЕФЕРАЛЬНАЯ СИСТЕМА -->
+  <div class="card">
+    <div class="stats-row">
+      <span>🤝 Пригласи друга (+50 🏆)</span>
+      <span id="my-refs" style="color:#60a5fa;">Друзей: 0</span>
+    </div>
+    <div style="font-size:12px; color:var(--hint); margin-bottom:8px;">
+      Отправь ссылку другу — когда он запустит бота, вы оба получите по +50 кубков!
+    </div>
+    <div class="grid">
+      <button class="btn" style="padding:10px; font-size:13px; margin:0;" onclick="inviteFriend()">📤 Отправить</button>
+      <button class="btn btn-sec" style="padding:10px; font-size:13px; margin:0;" onclick="copyRefLink()">📋 Скопировать</button>
+    </div>
+  </div>
 
-    function showPage(pageName) {
-      const paywall = document.getElementById('paywallPage');
-      const app = document.getElementById('appPage');
-      const backBtn = document.getElementById('backToAppBtn');
+  <!-- ЕЖЕДНЕВНОЕ ЗАДАНИЕ -->
+  <div class="card">
+    <div style="font-weight:700; font-size:14px; margin-bottom:6px;">🎯 Ежедневное задание</div>
+    <div style="font-size:13px;" id="daily-text">Загрузка...</div>
+    <div class="prog-bg"><div class="prog-fill" id="daily-bar"></div></div>
+    <button id="daily-claim-btn" class="btn btn-grn hidden" style="padding:10px; font-size:14px; margin-top:6px;" onclick="claimDaily()">Забрать награду +50 🏆</button>
+  </div>
 
-      if (pageName === 'app' && hasAccess) {
-        paywall.style.display = 'none';
-        app.style.display = 'block';
+  <div class="ad-box ad-slot" onclick="openAdContact()">
+    📢 Реклама • Разместить свой канал или бота: <b>@Tipo_Dim</b>
+  </div>
+</div>
+<!-- КОЛЕСО ФАНТОВ -->
+<div id="view-fanty" class="hidden">
+  <h3>🎯 Колесо фантов</h3>
+  <div class="wheel-wrap">
+    <div class="wheel-ptr">🔻</div>
+    <div id="fant-wheel-box" class="wheel-svg"></div>
+    <div class="wheel-center">🎲</div>
+  </div>
+  <div class="box" id="fant-result" style="min-height:95px; font-size:16px;">Нажми «Крутить колесо», чтобы вытянуть фант!</div>
+  <button class="btn btn-gold" id="btn-fant-spin" onclick="spinFantWheel()">🎯 Крутить колесо фантов</button>
+  <button class="btn btn-sec" onclick="closeLocal()">← Назад к играм</button>
+</div>
+
+<!-- 5 СЕКУНД -->
+<div id="view-5sec" class="hidden">
+  <h3>⏱️ 5 секунд</h3>
+  <div class="box" id="sec5-q">Нажми «Новое задание»</div>
+  <div id="sec5-timer" style="text-align:center; font-size:34px; font-weight:800; margin-bottom:12px; color:#10b981;">5.0 с</div>
+  <button class="btn btn-grn" onclick="start5Sec()">Новое задание + Старт 5 сек</button>
+  <button class="btn btn-sec" onclick="closeLocal()">← Назад к играм</button>
+</div>
+
+<!-- ДАНЕТКИ -->
+<div id="view-danetki" class="hidden">
+  <h3>🗣️ Данетки</h3>
+  <div class="card">
+    <div style="font-size:12px; color:var(--hint); margin-bottom:6px;">Загадка (читай вслух):</div>
+    <div id="dan-q" style="font-size:16px; font-weight:700; line-height:1.45;">Нажми «Следующая данетка»</div>
+  </div>
+  <button class="btn btn-sec" onclick="toggleDanAnswer()">👁️ Показать / Скрыть разгадку</button>
+  <div id="dan-a-box" class="card hidden" style="border:1px solid #10b981;">
+    <div style="font-size:12px; color:#10b981; margin-bottom:4px;">Разгадка (для ведущего):</div>
+    <div id="dan-a" style="font-size:15px; line-height:1.4;"></div>
+  </div>
+  <button class="btn" onclick="nextDanetka()">Следующая данетка</button>
+  <button class="btn btn-sec" onclick="closeLocal()">← Назад к играм</button>
+</div>
+
+<!-- КОНТАКТ -->
+<div id="view-contact" class="hidden">
+  <h3>🧠 Контакт</h3>
+  <div class="box" id="cnt-word" style="font-size:26px; letter-spacing:5px; min-height:80px;">_ _ _ _ _</div>
+  <div id="cnt-msg" style="text-align:center; font-weight:700; font-size:14px; min-height:22px; margin-bottom:4px;"></div>
+  <div id="cnt-wrong" style="text-align:center; font-size:12px; color:#ef4444; margin-bottom:10px;"></div>
+  <div style="display:flex; justify-content:center; gap:8px; margin-bottom:10px;">
+    <input type="text" id="cnt-input" maxlength="16" placeholder="Буква..." style="width:140px; padding:11px; border-radius:12px; border:1px solid #3f4656; background:#181b22; color:#fff; font-size:16px; text-align:center; text-transform:uppercase;">
+    <button class="btn btn-grn" style="width:auto; padding:0 16px; margin:0;" onclick="checkContactGuess()">ОК</button>
+  </div>
+  <div class="grid">
+    <button class="btn btn-sec" onclick="revealHintLetter()">+ Подсказка</button>
+    <button class="btn btn-sec" onclick="revealAllContact()">Сдаться</button>
+  </div>
+  <button class="btn" onclick="newContactWord()">Новое слово</button>
+  <button class="btn btn-sec" onclick="closeLocal()">← Назад к играм</button>
+</div>
+
+<!-- МИНЫ -->
+<div id="view-mines" class="hidden">
+  <h3>💣 Мины (Сапёр)</h3>
+  <div style="display:flex; gap:6px; margin-bottom:8px;">
+    <button class="btn btn-sec" style="padding:8px; font-size:13px;" onclick="initMines(1)">1 мина</button>
+    <button class="btn btn-sec" style="padding:8px; font-size:13px;" onclick="initMines(3)">3 мины</button>
+    <button class="btn btn-sec" style="padding:8px; font-size:13px;" onclick="initMines(5)">5 мин</button>
+    <button class="btn btn-sec" style="padding:8px; font-size:13px;" onclick="initMines(8)">8 мин</button>
+  </div>
+  <div id="mines-info" style="text-align:center; font-weight:700; margin-bottom:6px;">Мин: 3 | Банк раунда: 0 🏆</div>
+  <div class="mgrid" id="mines-grid"></div>
+  <button class="btn btn-grn" id="mines-cashout" onclick="cashoutMines()">💰 Забрать банк и завершить</button>
+  <button class="btn btn-sec" onclick="closeLocal()">← Назад к играм</button>
+</div>
+
+<!-- БЫЛО / НЕ БЫЛО -->
+<div id="view-nhie" class="hidden">
+  <h3>🙈 Было / Не было</h3>
+  <div class="box" id="nhie-question">Жми «Новый вопрос»</div>
+  <div class="grid">
+    <button id="btn-nhie-yes" class="btn btn-grn" onclick="voteNhie('Было 🙋‍♂️')">Было</button>
+    <button id="btn-nhie-no" class="btn btn-red" onclick="voteNhie('Не было 🙅‍♂️')">Не было</button>
+  </div>
+  <div id="nhie-answers" class="card"></div>
+  <button class="btn" onclick="nextNhie()">Новый вопрос</button>
+  <button class="btn btn-sec" onclick="selectGame('hub')">← Назад к играм</button>
+</div>
+
+<!-- РЕАКЦИЯ -->
+<div id="view-reaction" class="hidden">
+  <h3>⚡ Дуэль на реакцию</h3>
+  <div id="react-box" class="box" style="background:#ef4444;" onclick="tapReaction()">Жди зелёный...</div>
+  <button class="btn" onclick="startReaction()">Старт раунда</button>
+  <div id="react-log" class="card"></div>
+  <button class="btn btn-sec" onclick="selectGame('hub')">← Назад к играм</button>
+</div>
+
+<!-- КАНАТ -->
+<div id="view-tug" class="hidden">
+  <h3>🪢 Перетягивание каната</h3>
+  <div class="track"><div class="mark" id="rope-marker"></div></div>
+  <div id="tug-status" style="text-align:center; font-weight:700; font-size:18px; margin-bottom:12px;">Позиция: 50%</div>
+  <div class="grid" style="margin-bottom:10px;">
+    <button class="btn" style="height:110px; font-size:19px;" onclick="pullRope(-4)">🔵 ТЯНУТЬ<br>(Синие)</button>
+    <button class="btn btn-red" style="height:110px; font-size:19px;" onclick="pullRope(4)">🔴 ТЯНУТЬ<br>(Красные)</button>
+  </div>
+  <button class="btn btn-sec" onclick="resetRope()">Сбросить канат</button>
+  <button class="btn btn-sec" onclick="selectGame('hub')">← Назад к играм</button>
+</div>
+
+<!-- ТАЙМЕР -->
+<div id="view-timer" class="hidden">
+  <h3>⏳ Таймер вслепую</h3>
+  <div class="grid" style="grid-template-columns:1fr 1fr 1fr;">
+    <button class="btn btn-sec" onclick="setTimerGoal(5)">5 с</button>
+    <button class="btn btn-sec" onclick="setTimerGoal(10)">10 с</button>
+    <button class="btn btn-sec" onclick="setTimerGoal(15)">15 с</button>
+  </div>
+  <div class="box" id="timer-display">Цель: 10.00 сек</div>
+  <button class="btn btn-grn" id="timer-btn" onclick="toggleBlindTimer()">Старт</button>
+  <div id="timer-log" class="card"></div>
+  <button class="btn btn-sec" onclick="selectGame('hub')">← Назад к играм</button>
+</div>
+
+<!-- ПАТТЕРН -->
+<div id="view-pat" class="hidden">
+  <h3>🟩 Запомни паттерн</h3>
+  <div id="pattern-status" style="text-align:center; font-weight:700;">Уровень: 1</div>
+  <div class="pgrid">
+    <div class="pad" data-idx="0" onclick="tapPad(0)"></div>
+    <div class="pad" data-idx="1" onclick="tapPad(1)"></div>
+    <div class="pad" data-idx="2" onclick="tapPad(2)"></div>
+    <div class="pad" data-idx="3" onclick="tapPad(3)"></div>
+    <div class="pad" data-idx="4" onclick="tapPad(4)"></div>
+    <div class="pad" data-idx="5" onclick="tapPad(5)"></div>
+    <div class="pad" data-idx="6" onclick="tapPad(6)"></div>
+    <div class="pad" data-idx="7" onclick="tapPad(7)"></div>
+    <div class="pad" data-idx="8" onclick="tapPad(8)"></div>
+  </div>
+  <button class="btn" onclick="startPatternGame()">Заново</button>
+  <button class="btn btn-sec" onclick="selectGame('hub')">← Назад к играм</button>
+</div>
+
+<div class="nav-bar">
+  <div class="nav-item active" id="nav-games" onclick="switchTab('games')"><span class="nav-ico">🎮</span>Игры</div>
+  <div class="nav-item" id="nav-top" onclick="switchTab('top')"><span class="nav-ico">🏆</span>ТОП</div>
+  <div class="nav-item" id="nav-shop" onclick="switchTab('shop')"><span class="nav-ico">✨</span>Статусы</div>
+  <div class="nav-item" id="nav-profile" onclick="switchTab('profile')"><span class="nav-ico">👤</span>Профиль</div>
+</div>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) tg.expand();
+
+const room = new URLSearchParams(location.search).get('room') || 'default';
+let storedId = localStorage.getItem('pp_uid');
+if (!storedId) {
+  storedId = 'dev_' + Math.floor(Math.random() * 10000000);
+  localStorage.setItem('pp_uid', storedId);
+}
+const tgUser = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+const uid = tgUser ? String(tgUser.id) : storedId;
+let uname = localStorage.getItem('pp_uname') || (tgUser && tgUser.first_name) || 'Игрок';
+
+let curG = '', lastS = '', seen = new Set(), myProfile = null, nhieVoted = false, localMode = false, activeTab = 'games';
+let dailyDeg = 0, fantDeg = 0, nextSpinAt = 0, gameOpenCounter = 0, pendingAction = null;
+
+function buildWheelSVG(labels, colors) {
+  const n = labels.length;
+  const step = 360 / n;
+  const cx = 100, cy = 100, r = 98;
+  let paths = '';
+  for (let i = 0; i < n; i++) {
+    const a1 = (i * step - 90) * Math.PI / 180;
+    const a2 = ((i + 1) * step - 90) * Math.PI / 180;
+    const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+    const x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
+    const midDeg = i * step + step / 2;
+    const midRad = (midDeg - 90) * Math.PI / 180;
+    const tx = cx + (r * 0.63) * Math.cos(midRad), ty = cy + (r * 0.63) * Math.sin(midRad);
+    const rot = midDeg + 90;
+    paths += '<path d="M100,100 L' + x1.toFixed(1) + ',' + y1.toFixed(1) + ' A98,98 0 0,1 ' + x2.toFixed(1) + ',' + y2.toFixed(1) + ' Z" fill="' + colors.at(i % colors.length) + '" stroke="#181b22" stroke-width="1.5"/>';
+    paths += '<text x="' + tx.toFixed(1) + '" y="' + ty.toFixed(1) + '" fill="#fff" font-size="11" font-weight="800" text-anchor="middle" dominant-baseline="middle" transform="rotate(' + rot + ' ' + tx.toFixed(1) + ' ' + ty.toFixed(1) + ')">' + labels.at(i) + '</text>';
+  }
+  return '<svg viewBox="0 0 200 200" style="width:100%;height:100%;display:block;">' + paths + '</svg>';
+}
+
+document.getElementById('daily-wheel-box').innerHTML = buildWheelSVG(
+  new Array('+15 🏆', '+30 🏆', '+50 🏆', '+10 🏆', '🔥 24ч', '+100 🏆'),
+  new Array('#2563eb', '#059669', '#d97706', '#4f46e5', '#dc2626', '#db2777')
+);
+document.getElementById('fant-wheel-box').innerHTML = buildWheelSVG(
+  new Array('Комплимент', 'Акцент', 'Танец', 'Фото', 'Животное', 'Звонок', 'Приседания', 'История', 'Да/Нет', 'Песня', 'Прозвище', 'Места'),
+  new Array('#0284c7', '#7c3aed', '#e11d48', '#ea580c', '#16a34a', '#0d9488')
+);
+
+const TABS = new Array('games', 'top', 'shop', 'profile');
+const GAME_VIEWS = new Array('fanty','5sec','danetki','contact','mines','nhie','reaction','tug','timer','pat');
+
+function switchTab(tab) {
+  activeTab = tab;
+  localMode = false;
+  clearInterval(sec5Iv);
+  GAME_VIEWS.forEach(v => document.getElementById('view-' + v).classList.add('hidden'));
+  TABS.forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
+    document.getElementById('nav-' + t).classList.toggle('active', t === tab);
+  });
+}
+
+function openAdContact() {
+  const link = 'https://t.me' + 'Tipo_Dim';
+  if (tg && tg.openTelegramLink) tg.openTelegramLink(link);
+  else window.open(link, '_blank');
+}
+
+function getRefUrl() {
+  const botUser = (myProfile && myProfile.bot_username) || '';
+  if (!botUser) return '';
+  return 'https://t.me' + botUser + '?start=ref_' + uid;
+}
+
+function inviteFriend() {
+  const refUrl = getRefUrl();
+  if (!refUrl) { alert('Подожди секунду, бот загружается...'); return; }
+  const text = encodeURIComponent('🔥 Залетай в Party Pack — 10 крутых игр для компании! Получи +50 кубков:');
+  const shareLink = 'https://t.me' + encodeURIComponent(refUrl) + '&text=' + text;
+  if (tg && tg.openTelegramLink) tg.openTelegramLink(shareLink);
+  else window.open(shareLink, '_blank');
+}
+
+function copyRefLink() {
+  const refUrl = getRefUrl();
+  if (!refUrl) { alert('Подожди секунду, бот загружается...'); return; }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(refUrl);
+  }
+  if (tg && tg.showAlert) tg.showAlert('Ссылка скопирована:\n' + refUrl);
+  else alert('Ссылка скопирована:\n' + refUrl);
+}
+
+// Межстраничная реклама (каждое 4-е открытие игры, если нет VIP)
+function shouldShowInterstitial(callback) {
+  const hasVip = myProfile && myProfile.no_ads;
+  gameOpenCounter++;
+  if (!hasVip && gameOpenCounter % 4 === 0) {
+    pendingAction = callback;
+    const modal = document.getElementById('interstitial-ad');
+    const closeBtn = document.getElementById('btn-close-ad');
+    modal.classList.remove('hidden');
+    closeBtn.disabled = true;
+    let sec = 3;
+    closeBtn.innerText = 'Закрыть через ' + sec + ' с...';
+    const iv = setInterval(() => {
+      sec--;
+      if (sec <= 0) {
+        clearInterval(iv);
+        closeBtn.disabled = false;
+        closeBtn.innerText = '✕ Закрыть рекламу';
       } else {
-        app.style.display = 'none';
-        paywall.style.display = 'block';
-        backBtn.style.display = hasAccess ? 'block' : 'none';
+        closeBtn.innerText = 'Закрыть через ' + sec + ' с...';
       }
-    }
+    }, 1000);
+  } else {
+    callback();
+  }
+}
 
-    function toggleStyleMenu() {
-      isMenuOpen = !isMenuOpen;
-      const menu = document.getElementById('styleMenu');
-      const arrow = document.getElementById('dropdownArrow');
-      if (isMenuOpen) {
-        menu.style.display = 'block';
-        arrow.classList.add('rotated');
+function closeInterstitial() {
+  document.getElementById('interstitial-ad').classList.add('hidden');
+  if (pendingAction) {
+    const fn = pendingAction;
+    pendingAction = null;
+    fn();
+  }
+}
+
+function tryOpenLocal(id) {
+  shouldShowInterstitial(() => openLocal(id));
+}
+
+function trySelectGame(g) {
+  shouldShowInterstitial(() => selectGame(g));
+}
+
+setInterval(() => {
+  const btn = document.getElementById('btn-spin');
+  if (!btn || !nextSpinAt) return;
+  const left = Math.floor(nextSpinAt - (Date.now() / 1000));
+  if (left > 0) {
+    btn.disabled = true;
+    const h = String(Math.floor(left / 3600)).padStart(2, '0');
+    const m = String(Math.floor((left % 3600) / 60)).padStart(2, '0');
+    const s = String(left % 60).padStart(2, '0');
+    btn.innerText = '⏳ Следующая через ' + h + ':' + m + ':' + s;
+  } else {
+    btn.disabled = false;
+    btn.innerText = '🎡 Крутить бесплатно!';
+  }
+}, 1000);
+
+async function spinDailyWheel() {
+  const btn = document.getElementById('btn-spin');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/spin/' + uid);
+    const res = await r.json();
+    if (!res.ok) {
+      document.getElementById('spin-result').innerText = res.error || 'Уже крутили сегодня!';
+      return;
+    }
+    const step = 60;
+    const targetCenter = res.prize.idx * step + step / 2;
+    const neededMod = (360 - targetCenter + 360) % 360;
+    const curMod = dailyDeg % 360;
+    const delta = (neededMod - curMod + 360) % 360;
+    dailyDeg += 1800 + delta;
+
+    document.getElementById('daily-wheel-box').style.transform = 'rotate(' + dailyDeg + 'deg)';
+    setTimeout(() => {
+      nextSpinAt = res.next_spin_at;
+      document.getElementById('spin-result').innerText = '🎉 Выпало: ' + res.prize.label + '!';
+      if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+      sync();
+    }, 3400);
+  } catch (e) {
+    btn.disabled = false;
+  }
+}
+
+function changeNick() {
+  const val = prompt('Введи новый ник (до 16 символов):', myProfile ? myProfile.name : uname);
+  if (val && val.trim()) {
+    uname = val.trim().slice(0, 16);
+    localStorage.setItem('pp_uname', uname);
+    sync({ action: 'set_name', data: { name: uname } });
+  }
+}
+
+function openLocal(id) {
+  localMode = true;
+  TABS.forEach(t => document.getElementById('tab-' + t).classList.add('hidden'));
+  GAME_VIEWS.forEach(v => document.getElementById('view-' + v).classList.toggle('hidden', v !== id));
+  if (id === 'danetki') nextDanetka();
+  if (id === 'contact') newContactWord();
+  if (id === 'mines') initMines(3);
+}
+
+function closeLocal() {
+  switchTab('games');
+}
+
+async function sync(p) {
+  p = p || {};
+  try {
+    const q = new URLSearchParams({
+      user_id: uid, user_name: uname,
+      action: p.action || '', game: p.game || 'hub',
+      state: JSON.stringify(p.state || {}), data: JSON.stringify(p.data || {}), _t: Date.now()
+    });
+    const r = await fetch('/api/sync/' + room + '?' + q.toString());
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d.ok === false) return;
+    render(d);
+  } catch (e) {}
+}
+
+function render(d) {
+  document.getElementById('playersBar').innerHTML = d.players.map(x => '<div class="chip">' + x.name + ' • ' + x.cups + '🏆</div>').join('');
+  if (d.top) {
+    const medals = new Array('🥇', '🥈', '🥉');
+    document.getElementById('top-list').innerHTML = d.top.map((x, idx) => {
+      const m = idx < 3 ? medals.at(idx) : ('<b>' + (idx + 1) + '.</b>');
+      return '<div class="top-row"><span>' + m + ' ' + x.name + '</span><b>' + x.cups + ' 🏆</b></div>';
+    }).join('');
+  }
+  if (d.profile) {
+    myProfile = d.profile;
+    nextSpinAt = myProfile.next_spin_at || 0;
+    document.getElementById('my-nick-display').innerText = '👤 ' + myProfile.name;
+    const stMap = { vip: '👑 VIP + Без рекламы', diamond: '💎 Алмаз', fire: '🔥 Огонь', '': 'Обычный (по кубкам)' };
+    document.getElementById('my-status-display').innerText = 'Статус: ' + (stMap[myProfile.active_title] || 'Обычный') + (myProfile.x2_cups ? ' • ⚡2X Кубки' : '');
+    document.getElementById('my-cups').innerText = '🏆 Кубки: ' + myProfile.cups;
+    document.getElementById('my-streak').innerText = '🔥 Серия: ' + myProfile.streak + ' дн.';
+    document.getElementById('my-refs').innerText = 'Друзей: ' + (myProfile.referrals || 0);
+
+    const pr = Math.min(myProfile.daily_progress, myProfile.daily.goal);
+    document.getElementById('daily-text').innerText = myProfile.daily.text + ' (' + pr + '/' + myProfile.daily.goal + ')';
+    document.getElementById('daily-bar').style.width = Math.round((pr / myProfile.daily.goal) * 100) + '%';
+    document.getElementById('daily-claim-btn').classList.toggle('hidden', !(pr >= myProfile.daily.goal && !myProfile.daily_claimed));
+
+    document.querySelectorAll('.ad-slot').forEach(el => el.classList.toggle('hidden', !!myProfile.no_ads));
+
+    const x2Btn = document.getElementById('btn-buy-x2');
+    if (myProfile.x2_cups) {
+      x2Btn.innerText = 'Куплено ✓';
+      x2Btn.className = 'btn btn-grn';
+      x2Btn.disabled = true;
+    }
+    x2Btn.style.width = 'auto';
+    x2Btn.style.padding = '8px 14px';
+    x2Btn.style.margin = '0';
+
+    const prices = { fire: '35 ⭐', diamond: '50 ⭐', vip: '99 ⭐' };
+    new Array('fire', 'diamond', 'vip').forEach(k => {
+      const btn = document.getElementById('btn-title-' + k);
+      if (myProfile.active_title === k) {
+        btn.innerText = 'Надето ✓';
+        btn.className = 'btn btn-grn';
+      } else if (myProfile.owned_titles.includes(k)) {
+        btn.innerText = 'Надеть';
+        btn.className = 'btn btn-sec';
       } else {
-        menu.style.display = 'none';
-        arrow.classList.remove('rotated');
+        btn.innerText = prices[k];
+        btn.className = 'btn btn-gold';
       }
-    }
+      btn.style.width = 'auto';
+      btn.style.padding = '8px 14px';
+      btn.style.margin = '0';
+    });
+  }
 
-    function chooseStyle(styleKey, icon, title) {
-      currentStyle = styleKey;
-      document.getElementById('selectedStyleIcon').textContent = icon;
-      document.getElementById('selectedStyleTitle').textContent = title;
-      document.getElementById('selectedBadge').style.display = 'flex';
+  if (localMode) return;
 
-      isMenuOpen = false;
-      document.getElementById('styleMenu').style.display = 'none';
-      document.getElementById('dropdownArrow').classList.remove('rotated');
-    }
-
-    async function loadStatus() {
-      try {
-        const res = await fetch('/api/status', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ user_id: userId })
-        });
-        const status = await res.json();
-        updateUI(status);
-      } catch (e) {
-        document.getElementById('subBadge').textContent = 'Ошибка сети';
-      }
-    }
-
-    function updateUI(status) {
-      const badge = document.getElementById('subBadge');
-      hasAccess = Boolean(status.active);
-
-      if (hasAccess) {
-        if (status.is_admin) {
-          badge.textContent = '👑 Админ • Безлимит';
-        } else {
-          badge.textContent = '⏳ Осталось: ' + pluralDays(status.days_left);
+  const st = JSON.stringify(d.state);
+  if (d.game !== curG || st !== lastS) {
+    curG = d.game;
+    lastS = st;
+    seen.clear();
+    if (d.game === 'hub') {
+      switchTab(activeTab);
+    } else {
+      TABS.forEach(t => document.getElementById('tab-' + t).classList.add('hidden'));
+      GAME_VIEWS.forEach(v => document.getElementById('view-' + v).classList.toggle('hidden', v !== d.game));
+      if (d.game === 'nhie') {
+        nhieVoted = false;
+        document.getElementById('btn-nhie-yes').disabled = false;
+        document.getElementById('btn-nhie-no').disabled = false;
+        if (d.state.q) {
+          document.getElementById('nhie-question').innerText = d.state.q;
+          document.getElementById('nhie-answers').innerHTML = '';
         }
-        showPage('app');
-      } else {
-        badge.textContent = '🔒 Нет подписки';
-        showPage('paywall');
       }
+      if (d.game === 'pat') startPatternGame();
     }
-
-    async function activatePromo() {
-      const input = document.getElementById('promoInput');
-      const msg = document.getElementById('promoMsg');
-      const btn = document.getElementById('promoBtn');
-      const code = input.value.trim();
-
-      if (!code) {
-        msg.textContent = 'Введите код доступа';
-        msg.style.display = 'block';
-        return;
-      }
-
-      btn.disabled = true;
-      btn.textContent = 'Проверяем...';
-
-      try {
-        const res = await fetch('/api/promo', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ user_id: userId, code: code })
-        });
-        const data = await res.json();
-
-        if (res.ok) {
-          msg.style.display = 'none';
-          input.value = '';
-          await loadStatus();
-        } else {
-          msg.textContent = data.detail || 'Неверный код';
-          msg.style.display = 'block';
-        }
-      } catch (e) {
-        msg.textContent = 'Ошибка соединения';
-        msg.style.display = 'block';
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Войти по коду';
-      }
+  }
+  const evs = d.events || new Array();
+  evs.forEach(e => {
+    if (!seen.has(e.id)) {
+      seen.add(e.id);
+      onEv(e.sender_name || 'Игрок', e);
     }
+  });
+}
 
-    async function payWithStars() {
-      const btn = document.getElementById('payStarsBtn');
-      btn.disabled = true;
-      btn.textContent = '⏳ Открываем оплату 59 ⭐...';
+setInterval(sync, 900);
+sync();
 
-      try {
-        const res = await fetch('/api/create-invoice', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ user_id: userId })
-        });
-        const data = await res.json();
+function selectGame(g, s) {
+  localMode = false;
+  sync({ action: 'select_game', game: g, state: s || {} });
+}
 
-        if (!res.ok || !data.invoice_link) {
-          alert(data.detail || 'Не удалось создать счёт на оплату');
-          return;
-        }
+function sendEvent(data) {
+  sync({ action: 'game_event', data: data });
+}
 
-        if (tg && typeof tg.openInvoice === 'function') {
-          tg.openInvoice(data.invoice_link, async function(paymentStatus) {
-            if (paymentStatus === 'paid') {
-              await loadStatus();
-            }
-          });
-        } else if (tg && typeof tg.openTelegramLink === 'function') {
-          tg.openTelegramLink(data.invoice_link);
-        } else {
-          window.location.href = data.invoice_link;
-        }
-      } catch (e) {
-        alert('Ошибка оплаты: ' + e.message);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Оформить за 59 звёзд';
-      }
+function claimDaily() {
+  sync({ action: 'claim_daily' });
+}
+
+function voteNhie(val) {
+  if (nhieVoted) return;
+  nhieVoted = true;
+  document.getElementById('btn-nhie-yes').disabled = true;
+  document.getElementById('btn-nhie-no').disabled = true;
+  sendEvent({ sub: 'answer', val: val });
+}
+
+async function handleShop(key) {
+  if (key !== 'x2' && myProfile && myProfile.owned_titles.includes(key)) {
+    sync({ action: 'equip_title', data: { title: myProfile.active_title === key ? '' : key } });
+    return;
+  }
+  try {
+    const r = await fetch('/api/buy/' + uid + '/' + key);
+    const res = await r.json();
+    if (res.ok && res.link) {
+      if (tg && tg.openInvoice) tg.openInvoice(res.link, status => { if (status === 'paid') sync(); });
+      else if (tg && tg.openTelegramLink) tg.openTelegramLink(res.link);
+      else window.open(res.link, '_blank');
+    } else {
+      alert('Ошибка счёта: ' + (res.error || 'проверь токен'));
     }
+  } catch (e) {
+    alert('Ошибка сети');
+  }
+}
+// --- КОЛЕСО ФАНТОВ ---
+const fantyList = new Array(
+  'Сделай искренний комплимент каждому игроку в комнате!',
+  'Говори с иностранным акцентом следующие 2 минуты!',
+  'Станцуй любой танец 15 секунд без музыки!',
+  'Покажи последнее фото в своей галерее (кроме скриншотов)!',
+  'Изобрази любое животное без слов, чтобы остальные угадали!',
+  'Позвони или запиши голосовое другу со словами «Я всё знаю!»',
+  'Сделай 10 приседаний прямо сейчас!',
+  'Расскажи самый смешной или неловкий случай из школы!',
+  'Следующие 3 минуты отвечай на все вопросы только «Да» или «Нет»!',
+  'Спой припев первой песни, которая придёт в голову!',
+  'Придумай смешное прозвище соседу справа на всю игру!',
+  'Поменяйся местами с игроком напротив!'
+);
+function spinFantWheel() {
+  const btn = document.getElementById('btn-fant-spin');
+  btn.disabled = true;
+  document.getElementById('fant-result').innerText = '🌀 Колесо крутится...';
+  const idx = Math.floor(Math.random() * fantyList.length);
+  const step = 30;
+  const targetCenter = idx * step + step / 2;
+  const neededMod = (360 - targetCenter + 360) % 360;
+  const curMod = fantDeg % 360;
+  const delta = (neededMod - curMod + 360) % 360;
+  fantDeg += 1800 + delta;
 
-    function copyCleanText(text, btnEl) {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text);
-      } else {
-        const area = document.createElement('textarea');
-        area.value = text;
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand('copy');
-        document.body.removeChild(area);
-      }
-      btnEl.textContent = '✓';
-      setTimeout(function() {
-        btnEl.textContent = '⧉';
-      }, 1500);
+  document.getElementById('fant-wheel-box').style.transform = 'rotate(' + fantDeg + 'deg)';
+  setTimeout(() => {
+    document.getElementById('fant-result').innerText = '🎯 Твой фант:\n' + fantyList.at(idx);
+    btn.disabled = false;
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+  }, 3400);
+}
+
+// --- 5 СЕКУНД ---
+const sec5Tasks = new Array(
+  'Назови 3 породы собак', 'Назови 3 красных овоща или фрукта', 'Назови 3 причины опоздать на работу',
+  'Назови 3 страны на букву И', 'Назови 3 марки японских машин', 'Назови 3 фильма про космос',
+  'Назови 3 вещи, которые берут на пляж', 'Назови 3 блюда из картошки', 'Назови 3 музыкальных инструмента',
+  'Назови 3 супергероя Marvel', 'Назови 3 столицы Европы', 'Назови 3 вещи в женской сумочке',
+  'Назови 3 зимних вида спорта', 'Назови 3 предмета на букву К', 'Назови 3 способа согреться зимой'
+);
+let sec5Iv = null;
+function start5Sec() {
+  clearInterval(sec5Iv);
+  document.getElementById('sec5-q').innerText = sec5Tasks.at(Math.floor(Math.random() * sec5Tasks.length));
+  let left = 5.0;
+  const el = document.getElementById('sec5-timer');
+  el.style.color = '#10b981';
+  el.innerText = left.toFixed(1) + ' с';
+  sec5Iv = setInterval(() => {
+    left -= 0.1;
+    if (left <= 0) {
+      clearInterval(sec5Iv); el.style.color = '#ef4444'; el.innerText = '⏰ ВРЕМЯ ВЫШЛО!';
+      if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('error');
+    } else el.innerText = left.toFixed(1) + ' с';
+  }, 100);
+}
+
+// --- ДАНЕТКИ ---
+const danetkiList = new Array(
+  { q: 'Человек зашёл в бар и попросил стакан воды. Бармен достал ружьё и выстрелил в потолок. Человек сказал «Спасибо» и ушёл. Почему?', a: 'У человека была икота. Испугавшись выстрела, он перестал икать, и вода ему больше не понадобилась.' },
+  { q: 'Женщина купила себе новые туфли, пошла в них на работу и в тот же вечер погибла. Кем она работала?', a: 'Она была ассистенткой метателя ножей в цирке. Каблуки оказались выше обычных, и нож попал в неё.' },
+  { q: 'В пустыне нашли человека без одежды, со сломанной спичкой в руке. Вокруг ни следов, ни дорог. Что случилось?', a: 'Он летел на воздушном шаре, который начал падать. Пассажиры сбросили всю одежду, а затем тянули спички, кому прыгать.' },
+  { q: 'Мужчина живёт на 15-м этаже. Утром он едет на лифте вниз, а вечером поднимается на лифте до 9-го этажа и дальше идёт пешком. Почему?', a: 'Он карлик и просто не дотягивается до кнопки 15-го этажа (дотягивается только до 9-го).' },
+  { q: 'Двое сыграли 5 партий в шахматы. Каждый выиграл по 3 раза, ничьих не было. Как такое возможно?', a: 'Они играли не друг с другом, а с разными соперниками.' },
+  { q: 'Человек толкнул свою машину к отелю и сразу понял, что он банкрот. Почему?', a: 'Он играл в настольную игру «Монополия».' },
+  { q: 'Посреди леса нашли сгоревший дотла дом, а на верхушке обгоревшего дерева — тело человека в гидрокостюме и ластах. Откуда он там?', a: 'Пожарный самолёт зачерпнул воду из озера вместе с дайвером и сбросил её на лесной пожар.' }
+);
+let danIdx = 0;
+function nextDanetka() {
+  const item = danetkiList.at(danIdx % danetkiList.length); danIdx++;
+  document.getElementById('dan-q').innerText = item.q;
+  document.getElementById('dan-a').innerText = item.a;
+  document.getElementById('dan-a-box').classList.add('hidden');
+}
+function toggleDanAnswer() { document.getElementById('dan-a-box').classList.toggle('hidden'); }
+
+// --- КОНТАКТ ---
+const contactWords = new Array(
+  'КОСМОНАВТ', 'ХОЛОДИЛЬНИК', 'ТЕЛЕФОН', 'АПЕЛЬСИН', 'ВЕЛОСИПЕД', 'КРОКОДИЛ',
+  'ЭЛЕКТРИЧЕСТВО', 'ЧЕМОДАН', 'ШОКОЛАД', 'ВЕРТОЛЕТ', 'БИБЛИОТЕКА', 'АКВАРИУМ',
+  'ДИНОЗАВР', 'ПОДУШКА', 'КАРАНДАШ', 'МИКРОФОН', 'ПАРАШЮТ', 'СВЕТОФОР'
+);
+let cntSecret = '', cntGuessed = new Set(), cntWrong = new Array();
+
+function newContactWord() {
+  cntSecret = contactWords.at(Math.floor(Math.random() * contactWords.length));
+  cntGuessed = new Set();
+  cntGuessed.add(cntSecret.charAt(0));
+  cntWrong = new Array();
+  document.getElementById('cnt-msg').innerText = '';
+  document.getElementById('cnt-wrong').innerText = '';
+  document.getElementById('cnt-input').value = '';
+  renderContactWord();
+}
+
+function renderContactWord() {
+  let out = '', allDone = true;
+  for (let i = 0; i < cntSecret.length; i++) {
+    const ch = cntSecret.charAt(i);
+    if (cntGuessed.has(ch)) out += ch + ' ';
+    else { out += '_ '; allDone = false; }
+  }
+  document.getElementById('cnt-word').innerText = out.trim();
+  if (allDone) {
+    const m = document.getElementById('cnt-msg');
+    m.style.color = '#10b981'; m.innerText = '🎉 СЛОВО ОТГАДАНО!';
+  }
+}
+
+function checkContactGuess() {
+  const inp = document.getElementById('cnt-input');
+  const val = inp.value.trim().toUpperCase().replace('Ё', 'Е');
+  inp.value = '';
+  if (!val) return;
+  const msg = document.getElementById('cnt-msg');
+  if (val.length > 1) {
+    if (val === cntSecret) {
+      for (let i = 0; i < cntSecret.length; i++) cntGuessed.add(cntSecret.charAt(i));
+      renderContactWord();
+    } else { msg.style.color = '#ef4444'; msg.innerText = '❌ Неверное слово: ' + val; }
+    return;
+  }
+  if (cntSecret.includes(val)) {
+    cntGuessed.add(val); msg.style.color = '#10b981'; msg.innerText = '✅ Буква «' + val + '» есть!';
+    renderContactWord();
+  } else {
+    msg.style.color = '#ef4444'; msg.innerText = '❌ Буквы «' + val + '» нет!';
+    if (!cntWrong.includes(val)) cntWrong.push(val);
+    document.getElementById('cnt-wrong').innerText = 'Мимо: ' + cntWrong.join(', ');
+  }
+}
+
+function revealHintLetter() {
+  for (let i = 0; i < cntSecret.length; i++) {
+    const ch = cntSecret.charAt(i);
+    if (!cntGuessed.has(ch)) { cntGuessed.add(ch); renderContactWord(); break; }
+  }
+}
+function revealAllContact() {
+  for (let i = 0; i < cntSecret.length; i++) cntGuessed.add(cntSecret.charAt(i));
+  renderContactWord();
+}
+
+// --- МИНЫ ---
+let minesCount = 3, minesBoard = new Array(), minesOver = false, minesBank = 0;
+function initMines(cnt) {
+  minesCount = cnt; minesOver = false; minesBank = 0;
+  minesBoard = new Array(16).fill(0);
+  let placed = 0;
+  while (placed < cnt) {
+    const r = Math.floor(Math.random() * 16);
+    if (minesBoard.at(r) === 0) { minesBoard[r] = 1; placed++; }
+  }
+  document.getElementById('mines-info').innerText = 'Мин: ' + minesCount + ' | Банк раунда: 0 🏆';
+  const grid = document.getElementById('mines-grid');
+  grid.innerHTML = '';
+  for (let i = 0; i < 16; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'mcell'; cell.innerText = '❓';
+    cell.onclick = () => clickMineCell(i, cell);
+    grid.appendChild(cell);
+  }
+}
+function clickMineCell(idx, cell) {
+  if (minesOver || cell.dataset.open) return;
+  cell.dataset.open = '1';
+  if (minesBoard.at(idx) === 1) {
+    minesOver = true; minesBank = 0; cell.className = 'mcell boom'; cell.innerText = '💥';
+    document.getElementById('mines-info').innerText = '💥 БАБАХ! Банк сгорел!';
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('error');
+  } else {
+    minesBank += minesCount * 3; cell.className = 'mcell safe'; cell.innerText = '💎';
+    document.getElementById('mines-info').innerText = 'Мин: ' + minesCount + ' | Банк: ' + minesBank + ' 🏆';
+  }
+}
+function cashoutMines() {
+  if (minesOver || minesBank === 0) return;
+  minesOver = true;
+  document.getElementById('mines-info').innerText = '💰 Вы забрали ' + minesBank + ' 🏆!';
+  sendEvent({ sub: 'timer_res', res: 'Сапёр +' + minesBank + '🏆' });
+  minesBank = 0;
+}
+
+// --- СЕТЕВЫЕ СОБЫТИЯ ---
+function onEv(n, d) {
+  if (d.sub === 'answer') document.getElementById('nhie-answers').innerHTML += '<div><b>' + n + ':</b> ' + d.val + '</div>';
+  if (d.sub === 'react_start') runReactionCountdown(d.delay);
+  if (d.sub === 'react_res') document.getElementById('react-log').innerHTML += '<div><b>' + n + ':</b> ' + d.time + '</div>';
+  if (d.sub === 'tug_pull') { ropePos = Math.max(0, Math.min(100, ropePos + d.delta)); updateRopeUI(); }
+  if (d.sub === 'tug_reset') { ropePos = 50; updateRopeUI(); }
+  if (d.sub === 'timer_res') document.getElementById('timer-log').innerHTML += '<div><b>' + n + ':</b> ' + d.res + '</div>';
+}
+
+const nhieQuestions = new Array(
+  'Засыпал в транспорте и проезжал свою остановку',
+  'Отправлял голосовое или сообщение не в тот чат',
+  'Притворялся, что занят в телефоне, чтобы ни с кем не здороваться',
+  'Ел еду, упавшую на пол, по правилу пяти секунд',
+  'Гуглил симптомы и ставил себе смертельный диагноз',
+  'Забывал имя человека через 3 секунды после знакомства',
+  'Смеялся над шуткой, которую вообще не понял',
+  'Переписывался с человеком, сидя с ним в одной комнате',
+  'Подглядывал в телефон соседа в метро или автобусе',
+  'Ставил 10 будильников подряд и всё равно просыпал',
+  'Уходил с вечеринки по-английски, ни с кем не попрощавшись',
+  'Притворялся больным, чтобы не идти на учёбу или работу',
+  'Случайно лайкал старую фотку человека, листая его профиль',
+  'Танцевал и пел перед зеркалом, пока никого нет дома',
+  'Разговаривал сам с собой вслух на улице',
+  'Врезался в стеклянную дверь или витрину',
+  'Отвечал «И тебе того же» на «Приятного аппетита»',
+  'Искал телефон или очки, держа их в руках',
+  'Заказывал доставку из соседнего дома, потому что лень выйти',
+  'Смотрел весь сезон сериала за одну ночь до утра'
+);
+
+let nhiePool = new Array();
+function nextNhie() {
+  if (nhiePool.length === 0) nhiePool = nhieQuestions.slice();
+  const idx = Math.floor(Math.random() * nhiePool.length);
+  const q = nhiePool.at(idx);
+  nhiePool.splice(idx, 1);
+  selectGame('nhie', { q: q });
+}
+
+let reactState = 'idle', reactStartTime = 0, reactTimeout = null;
+function startReaction() {
+  document.getElementById('react-log').innerHTML = '';
+  sendEvent({ sub: 'react_start', delay: 1500 + Math.floor(Math.random() * 3000) });
+}
+function runReactionCountdown(delay) {
+  clearTimeout(reactTimeout);
+  reactState = 'wait';
+  const box = document.getElementById('react-box');
+  box.style.background = '#ef4444';
+  box.innerText = 'Жди зелёный...';
+  reactTimeout = setTimeout(() => {
+    reactState = 'go';
+    reactStartTime = performance.now();
+    box.style.background = '#10b981';
+    box.innerText = 'ЖМИ!';
+  }, delay);
+}
+function tapReaction() {
+  const box = document.getElementById('react-box');
+  if (reactState === 'wait') {
+    clearTimeout(reactTimeout);
+    reactState = 'idle';
+    box.innerText = 'Фальстарт! ❌';
+    sendEvent({ sub: 'react_res', time: 'Фальстарт ❌' });
+  } else if (reactState === 'go') {
+    const ms = Math.round(performance.now() - reactStartTime);
+    reactState = 'idle';
+    box.innerText = ms + ' мс ⚡';
+    sendEvent({ sub: 'react_res', time: ms + ' мс' });
+  }
+}
+
+let ropePos = 50;
+function pullRope(delta) {
+  if (ropePos > 0 && ropePos < 100) sendEvent({ sub: 'tug_pull', delta: delta });
+}
+function resetRope() {
+  sendEvent({ sub: 'tug_reset' });
+}
+function updateRopeUI() {
+  document.getElementById('rope-marker').style.left = ropePos + '%';
+  document.getElementById('tug-status').innerText = ropePos <= 0
+    ? '🏆 Победили Синие!'
+    : (ropePos >= 100 ? '🏆 Победили Красные!' : 'Позиция: ' + ropePos + '%');
+}
+
+let timerGoal = 10, timerRunning = false, timerStart = 0;
+function setTimerGoal(sec) {
+  if (!timerRunning) {
+    timerGoal = sec;
+    document.getElementById('timer-display').innerText = 'Цель: ' + sec.toFixed(2) + ' сек';
+  }
+}
+function toggleBlindTimer() {
+  const btn = document.getElementById('timer-btn');
+  const disp = document.getElementById('timer-display');
+  if (!timerRunning) {
+    timerRunning = true;
+    timerStart = performance.now();
+    disp.innerText = '⏳ Считай в уме...';
+    btn.innerText = 'СТОП!';
+    btn.className = 'btn btn-red';
+  } else {
+    timerRunning = false;
+    const elapsed = (performance.now() - timerStart) / 1000;
+    const diff = Math.abs(elapsed - timerGoal).toFixed(2);
+    disp.innerText = elapsed.toFixed(2) + ' сек (ошибка: ' + diff + ' с)';
+    btn.innerText = 'Старт';
+    btn.className = 'btn btn-grn';
+    sendEvent({ sub: 'timer_res', res: elapsed.toFixed(2) + 'с (отклонение ' + diff + 'с)' });
+  }
+}
+
+let patternSeq = new Array(), userStep = 0, patternLocked = true;
+function startPatternGame() {
+  patternSeq = new Array();
+  nextPatternLevel();
+}
+function nextPatternLevel() {
+  patternLocked = true;
+  userStep = 0;
+  patternSeq.push(Math.floor(Math.random() * 9));
+  document.getElementById('pattern-status').innerText = 'Уровень: ' + patternSeq.length + ' (Смотри)';
+  let i = 0;
+  const iv = setInterval(() => {
+    flashPad(patternSeq.at(i), 'on');
+    i++;
+    if (i >= patternSeq.length) {
+      clearInterval(iv);
+      setTimeout(() => {
+        patternLocked = false;
+        document.getElementById('pattern-status').innerText = 'Уровень: ' + patternSeq.length + ' (Повторяй!)';
+      }, 400);
     }
-
-    async function generateSpeech() {
-      if (!hasAccess) {
-        showPage('paywall');
-        return;
-      }
-
-      const text = document.getElementById('phraseInput').value.trim();
-      if (!text) return;
-
-      const btn = document.getElementById('generateBtn');
-      btn.disabled = true;
-      btn.textContent = '⏳ Подбираем фразы...';
-
-      try {
-        const res = await fetch('/api/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ user_id: userId, text: text, style: currentStyle })
-        });
-        const data = await res.json();
-
-        if (!res.ok) {
-          alert(data.detail || 'Ошибка генерации');
-          if (res.status === 403) await loadStatus();
-          return;
-        }
-
-        const list = document.getElementById('variantsList');
-        list.innerHTML = '';
-
-        data.variants.forEach(function(item) {
-          const phrase = String(item).trim();
-          if (!phrase) return;
-
-          const card = document.createElement('div');
-          card.className = 'answer-bubble';
-
-          const textSpan = document.createElement('div');
-          textSpan.textContent = phrase;
-
-          const copyBtn = document.createElement('button');
-          copyBtn.type = 'button';
-          copyBtn.className = 'copy-mini-btn';
-          copyBtn.textContent = '⧉';
-          copyBtn.onclick = function() {
-            copyCleanText(phrase, copyBtn);
-          };
-
-          card.appendChild(textSpan);
-          card.appendChild(copyBtn);
-          list.appendChild(card);
-        });
-
-        document.getElementById('resultsContainer').style.display = 'block';
-      } catch (e) {
-        alert('Ошибка соединения с сервером');
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '✨ Сделать красиво';
-      }
+  }, 650);
+}
+function flashPad(idx, cls) {
+  const pad = document.querySelector('.pad[data-idx="' + idx + '"]');
+  if (pad) {
+    pad.classList.add(cls);
+    setTimeout(() => pad.classList.remove(cls), 350);
+  }
+}
+function tapPad(idx) {
+  if (patternLocked) return;
+  if (idx === patternSeq.at(userStep)) {
+    flashPad(idx, 'on');
+    userStep++;
+    if (userStep === patternSeq.length) {
+      patternLocked = true;
+      setTimeout(nextPatternLevel, 700);
     }
-
-    loadStatus();
-  </script>
+  } else {
+    flashPad(idx, 'err');
+    patternLocked = true;
+    document.getElementById('pattern-status').innerText = 'Ошибка! Рекорд: ' + (patternSeq.length - 1);
+  }
+}
+</script>
 </body>
 </html>
-"""
-
-
-@app.api_route("/", methods=["GET", "HEAD"])
-async def serve_frontend():
-    return HTMLResponse(content=HTML_PAGE)
-
-
-@app.post("/api/status")
-async def check_status(req: StatusRequest):
-    return get_user_subscription(req.user_id)
-
-
-@app.post("/api/promo")
-async def apply_promo(req: PromoRequest):
-    if req.code.strip() == ADMIN_CODE:
-        users_db[req.user_id] = {"is_admin": True, "expires_at": None}
-        return {"success": True}
-    raise HTTPException(status_code=400, detail="Неверный код доступа")
-
-
-@app.post("/api/create-invoice")
-async def create_stars_invoice(req: InvoiceRequest):
-    if not bot:
-        raise HTTPException(status_code=500, detail="Бот не настроен (нет BOT_TOKEN)")
-    try:
-        invoice_link = await bot.create_invoice_link(
-            title="Мастер Речи — Подписка на 30 дней",
-            description="Подписка на 30 дней за 59 звёзд для генерации красивой речи.",
-            payload=f"sub_30d_{req.user_id}",
-            currency="XTR",
-            prices=[LabeledPrice(label="Подписка на 30 дней", amount=STARS_PRICE)],
-        )
-        return {"invoice_link": invoice_link}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Ошибка Telegram Stars: {str(e)}")
-
-
-@app.post("/api/generate")
-async def generate_phrases(req: GenerateRequest):
-    sub = get_user_subscription(req.user_id)
-    if not sub["active"]:
-        raise HTTPException(status_code=403, detail="Требуется активная подписка")
-
-    if not req.text.strip():
-        raise HTTPException(status_code=400, detail="Введите исходную фразу")
-
-    style_prompts = {
-        "gentle": "ласковый, мягкий, тёплый, доброжелательный и располагающий к себе",
-        "adult": "взрослый, уверенный, зрелый, спокойный и с чувством собственного достоинства",
-        "rude": "грубый, жёсткий, дерзкий и бескомпромиссный (без прямых матов, но максимально колко)",
-        "meeting": "официально-деловой для важной конференции и совещания: дипломатичный, статусный, чёткий и вежливый",
-    }
-
-    chosen_style = style_prompts.get(req.style, style_prompts["meeting"])
-
-    system_prompt = (
-        f"Ты — эксперт по коммуникациям и риторике. Перефразируй фразу пользователя на русском языке, "
-        f"сделав речь красивой и выразительной. Стиль общения: {chosen_style}. "
-        f"Дай ровно 3 разных варианта. Верни ТОЛЬКО сами 3 фразы, разделённые символом '|||', "
-        f"без ссылок, без нумерации, без кавычек и без комментариев."
-    )
-
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                "https://huggingface.co",
-                headers={
-                    "Authorization": f"Bearer {HF_TOKEN}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": "Qwen/Qwen2.5-72B-Instruct",
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": req.text},
-                    ],
-                    "temperature": 0.8,
-                },
-            )
-            if resp.status_code != 200:
-                raise HTTPException(status_code=500, detail=f"Ошибка модели: {resp.text}")
-
-            data = resp.json()
-            raw_text = data["choices"][0]["message"]["content"]
-
-        # Удаляем любые случайные ссылки из ответа нейросети
-        clean_text = re.sub(r"https?://\S+", "", raw_text).strip()
-
-        if "|||" in clean_text:
-            variants = [v.strip() for v in clean_text.split("|||") if v.strip()]
-        else:
-            variants = [v.strip(" -•1234.") for v in clean_text.split("\n") if v.strip()]
-
-        if not variants:
-            raise ValueError("Пустой ответ от модели")
-
-        return {"variants": variants[:4]}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Ошибка генерации: {str(e)}")
-
-
-@dp.message(CommandStart())
-async def cmd_start(message: types.Message):
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✨ Открыть Мастер Речи",
-                    web_app=WebAppInfo(url=WEBAPP_URL),
-                )
-            ]
-        ]
-    )
-    await message.answer(
-        "Привет! Нажми кнопку ниже, чтобы открыть Мастер Речи и превращать обычные фразы в красивые формулировки.",
-        reply_markup=kb,
-    )
-
-
-@dp.pre_checkout_query()
-async def process_pre_checkout(pre_checkout_query: PreCheckoutQuery):
-    await pre_checkout_query.answer(ok=True)
-
-
-@dp.message(F.successful_payment)
-async def process_successful_payment(message: types.Message):
-    user_id = message.from_user.id
-    grant_monthly_subscription(user_id)
-    await message.answer(
-        "🎉 Оплата 59 ⭐ прошла успешно! Подписка на 30 дней активирована. Откройте приложение, чтобы начать."
-    )
-
-
-async def main():
-    import uvicorn
-
-    port = int(os.getenv("PORT", 8000))
-    config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info")
-    server = uvicorn.Server(config)
-
-    if bot:
-        await asyncio.gather(server.serve(), dp.start_polling(bot))
-    else:
-        await server.serve()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
